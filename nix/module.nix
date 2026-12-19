@@ -292,6 +292,14 @@ in
             udevadm settle
             for node in /dev/input/event*; do
               wants=$(udevadm info --query=property --property=SYSTEMD_WANTS --value "$node") || continue
+              # An instance the node no longer names (a mouse moved to another entry) still
+              # holds the grab, so the one it names now could not start.
+              for unit in $(systemctl list-units --plain --no-legend --state=active,activating "rubato-*@''${node##*/}.service" | cut -d' ' -f1); do
+                case " $wants " in
+                  *" $unit "*) ;;
+                  *) systemctl stop "$unit" || true ;;
+                esac
+              done
               for unit in $wants; do
                 case $unit in
                   rubato-*@event*.service) systemctl start --no-block "$unit" ;;
