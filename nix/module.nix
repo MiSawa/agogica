@@ -113,10 +113,9 @@ let
   instances =
     cfg.devices
     // lib.optionalAttrs (cfg.default != null) {
-      # It serves many mice, so its clone carries a fixed id that desktop settings can match.
       default = {
         settings = cfg.default;
-        virtualId = true;
+        virtualId = cfg.defaultId;
       };
     };
 
@@ -134,7 +133,7 @@ let
       # stays ---. A named-group entry does not depend on group::.
       ExecStartPre = "+${pkgs.acl}/bin/setfacl -m g:uinput:rw /dev/uinput";
       ExecStart = "${lib.getExe cfg.package} run ${name} /dev/input/%i${
-        lib.optionalString (dev.virtualId or false) " --virtual-id"
+        lib.optionalString (dev ? virtualId) " --virtual-id ${dev.virtualId.vendor}:${dev.virtualId.product}"
       }";
       Restart = "on-failure";
       RestartSec = 1;
@@ -197,6 +196,15 @@ in
         Members of this group may run `rubato try` and `rubato reset`, which write
         /run/rubato without a rebuild.
       '';
+    };
+    defaultId = lib.mkOption {
+      type = lib.types.attrsOf hex4;
+      default = {
+        vendor = "0000";
+        product = "0000";
+      };
+      readOnly = true;
+      description = "Vendor and product id of the \"rubato default\" clone, on bus virtual (0006).";
     };
     default = lib.mkOption {
       type = lib.types.nullOr settingsType;

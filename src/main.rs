@@ -6,9 +6,9 @@ mod daemon;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  rubato run <name> <devnode> [--virtual-id]
+  rubato run <name> <devnode> [--virtual-id VVVV:PPPP]
                                     serve one device (started by udev); --virtual-id
-                                    gives the clone bus virtual, vendor 0, product 0
+                                    gives the clone bus virtual and these hex ids
   rubato try <name> key=value...    change the settings until `reset` or reboot
   rubato reset <name>               drop the override
   rubato show <name>                effective settings, curve table and a Nix attrset
@@ -34,10 +34,14 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
         "run" => {
             let name = name_arg(rest)?;
             let node = rest.get(1).ok_or(USAGE)?;
-            let virtual_id = match rest.get(2).map(String::as_str) {
-                None => false,
-                Some("--virtual-id") if rest.len() == 3 => true,
-                Some(_) => return Err(USAGE.into()),
+            let virtual_id = match &rest[2..] {
+                [] => None,
+                [flag, id] if flag == "--virtual-id" => {
+                    let hex = |s: &str| u16::from_str_radix(s, 16).ok();
+                    let parsed = id.split_once(':').and_then(|(v, p)| Some((hex(v)?, hex(p)?)));
+                    Some(parsed.ok_or(USAGE)?)
+                }
+                _ => return Err(USAGE.into()),
             };
             daemon::run(name, node, virtual_id)
         }

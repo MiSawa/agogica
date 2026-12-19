@@ -3,11 +3,8 @@ use toml::{Table, Value};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub sens: f64,
-    /// Per-axis factors on top of `sens`; the speed fed to the curve stays isotropic.
     pub sens_x: f64,
     pub sens_y: f64,
-    /// Per-axis weights on the input when measuring speed (Raw Accel's Domain); the motion
-    /// itself is not scaled by them.
     pub domain_x: f64,
     pub domain_y: f64,
     pub curve: Curve,

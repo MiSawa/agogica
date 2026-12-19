@@ -86,15 +86,18 @@ fn load(name: &str) -> (Settings, Source) {
     }
 }
 
-pub fn run(name: &str, devnode: &str, virtual_id: bool) -> Result<(), String> {
-    let path = devnode;
-    let (mut settings, mut source) = load(name);
-    let mut dev = RawDevice::open(&path).map_err(|e| format!("{path}: {e}"))?;
-    // The clone copies only keys and relative axes, so an absolute pointer could not move.
+fn is_relative_pointer(dev: &RawDevice) -> bool {
     let rel_xy = dev.supported_relative_axes().is_some_and(|r| {
         r.contains(RelativeAxisCode::REL_X) && r.contains(RelativeAxisCode::REL_Y)
     });
-    if !rel_xy || dev.supported_events().contains(EventType::ABSOLUTE) {
+    rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
+}
+
+pub fn run(name: &str, devnode: &str, virtual_id: Option<(u16, u16)>) -> Result<(), String> {
+    let path = devnode;
+    let (mut settings, mut source) = load(name);
+    let mut dev = RawDevice::open(&path).map_err(|e| format!("{path}: {e}"))?;
+    if !is_relative_pointer(&dev) {
         eprintln!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
     }
@@ -106,10 +109,9 @@ pub fn run(name: &str, devnode: &str, virtual_id: bool) -> Result<(), String> {
     let mut b = VirtualDevice::builder()
         .map_err(|e| format!("/dev/uinput: {e}"))?
         .name(&vname)
-        .input_id(if virtual_id {
-            InputId::new(BusType::BUS_VIRTUAL, 0, 0, 0)
-        } else {
-            dev.input_id()
+        .input_id(match virtual_id {
+            Some((vendor, product)) => InputId::new(BusType::BUS_VIRTUAL, vendor, product, 0),
+            None => dev.input_id(),
         });
     let err = |e: io::Error| format!("uinput setup: {e}");
     if let Some(k) = dev.supported_keys() {
@@ -132,8 +134,7 @@ pub fn run(name: &str, devnode: &str, virtual_id: bool) -> Result<(), String> {
     let mut acc = Accelerator::new();
     let mut frame: Vec<InputEvent> = Vec::new();
     let mut dropping = false;
-    // Keys the clone holds down, to resync after a drop.
-    let mut held: AttributeSet<KeyCode> = AttributeSet::new();
+    let mut clone_keys_down: AttributeSet<KeyCode> = AttributeSet::new();
 
     loop {
         let mut fds = [
@@ -182,14 +183,14 @@ pub fn run(name: &str, devnode: &str, virtual_id: bool) -> Result<(), String> {
                     } else if ev.code() == SynchronizationCode::SYN_REPORT.0 {
                         if dropping {
                             dropping = false;
-                            resync_keys(&dev, &mut vd, &mut held)
+                            resync_keys(&dev, &mut vd, &mut clone_keys_down)
                                 .map_err(|e| format!("key resync: {e}"))?;
                         } else {
                             for k in frame.iter().filter(|e| e.event_type() == EventType::KEY) {
                                 if k.value() == 0 {
-                                    held.remove(KeyCode(k.code()));
+                                    clone_keys_down.remove(KeyCode(k.code()));
                                 } else {
-                                    held.insert(KeyCode(k.code()));
+                                    clone_keys_down.insert(KeyCode(k.code()));
                                 }
                             }
                             let t = ev
@@ -216,17 +217,17 @@ pub fn run(name: &str, devnode: &str, virtual_id: bool) -> Result<(), String> {
 fn resync_keys(
     dev: &RawDevice,
     vd: &mut VirtualDevice,
-    held: &mut AttributeSet<KeyCode>,
+    clone_keys_down: &mut AttributeSet<KeyCode>,
 ) -> io::Result<()> {
     let now = dev.get_key_state()?;
     let out: Vec<InputEvent> = dev
         .supported_keys()
         .into_iter()
         .flat_map(|keys| keys.iter())
-        .filter(|&k| now.contains(k) != held.contains(k))
+        .filter(|&k| now.contains(k) != clone_keys_down.contains(k))
         .map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(k) as i32))
         .collect();
-    *held = now;
+    *clone_keys_down = now;
     if out.is_empty() {
         return Ok(());
     }
