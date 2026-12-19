@@ -1,0 +1,229 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.rubato;
+  tomlFormat = pkgs.formats.toml { };
+  hex4 = lib.types.strMatching "[0-9a-fA-F]{4}";
+
+  settingsType = lib.types.submodule {
+    options = {
+      mode = lib.mkOption {
+        type = lib.types.enum [
+          "linear"
+          "lut"
+        ];
+        default = "linear";
+        description = ''
+          `linear`: Raw Accel "Linear" in gain mode. The gain (slope of output speed) is 1
+          up to `offset`, then rises by `2 * accel` per count/ms, up to `cap`.
+          `accel = 0` is no acceleration.
+          `lut`: output speeds at 0, `step`, 2 * `step`, ... joined by straight lines.
+          Speeds are counts per millisecond; the output is scaled by `sens`.
+        '';
+      };
+      sens = lib.mkOption {
+        type = lib.types.number;
+        default = 1.0;
+        description = "Output scale, applied after the curve.";
+      };
+      accel = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = "Linear: gain growth per count/ms (0 or more).";
+      };
+      offset = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = "Linear: speed in counts/ms below which there is no acceleration.";
+      };
+      cap = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = "Linear: highest gain (at least 1). Unset for no cap.";
+      };
+      step = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = "Lut: spacing of the points in counts/ms.";
+      };
+      points = lib.mkOption {
+        type = lib.types.nullOr (lib.types.listOf lib.types.number);
+        default = null;
+        description = "Lut: output speeds, at least 2.";
+      };
+    };
+  };
+
+  settingsFile =
+    name: dev:
+    let
+      generated = tomlFormat.generate "rubato-${name}.toml" (
+        lib.filterAttrs (_: v: v != null) dev.settings
+      );
+    in
+    pkgs.runCommand "rubato-${name}.toml" { nativeBuildInputs = [ cfg.package ]; } ''
+      rubato check ${generated}
+      cp ${generated} $out
+    '';
+
+  rule = name: dev: ''
+    ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", SUBSYSTEMS=="input", ATTRS{id/vendor}=="${lib.toLower dev.vendor}", ATTRS{id/product}=="${lib.toLower dev.product}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rubato-${name}@%k.service"
+  '';
+  rules = lib.concatStrings (lib.mapAttrsToList rule cfg.devices);
+
+  service = name: dev: {
+    description = "Pointer curve for ${name} (%I)";
+    bindsTo = [ "dev-input-%i.device" ];
+    after = [
+      "dev-input-%i.device"
+      "systemd-tmpfiles-setup.service"
+    ];
+    restartTriggers = [ config.environment.etc."rubato/${name}.toml".source ];
+    serviceConfig = {
+      ExecStart = "${lib.getExe cfg.package} run ${name} /dev/input/%i";
+      Restart = "on-failure";
+      RestartSec = 1;
+      # The nodes are root:input and /dev/uinput is root:uinput, opened through the
+      # supplementary groups. PrivateDevices would hide both /dev/input and /dev/uinput
+      # (systemd.exec(5)).
+      DynamicUser = true;
+      SupplementaryGroups = [
+        "input"
+        "uinput"
+      ];
+      DevicePolicy = "closed";
+      DeviceAllow = [
+        "/dev/input/%i rw"
+        "/dev/uinput rw"
+      ];
+      CapabilityBoundingSet = "";
+      NoNewPrivileges = true;
+      ProtectSystem = "strict";
+      ProtectHome = true;
+      PrivateTmp = true;
+      PrivateNetwork = true;
+      IPAddressDeny = "any";
+      RestrictAddressFamilies = "none";
+      RestrictNamespaces = true;
+      RestrictRealtime = true;
+      RestrictSUIDSGID = true;
+      LockPersonality = true;
+      MemoryDenyWriteExecute = true;
+      ProtectKernelModules = true;
+      ProtectKernelLogs = true;
+      ProtectKernelTunables = true;
+      ProtectControlGroups = true;
+      ProtectClock = true;
+      ProtectHostname = true;
+      ProtectProc = "invisible";
+      ProcSubset = "pid";
+      SystemCallArchitectures = "native";
+      SystemCallFilter = [
+        "@system-service"
+        "~@privileged @resources"
+      ];
+      UMask = "0077";
+    };
+  };
+in
+{
+  options.services.rubato = {
+    enable = lib.mkEnableOption "per-device pointer acceleration curves (rubato)";
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.dot.rubato;
+      defaultText = lib.literalExpression "pkgs.dot.rubato";
+      description = "The rubato package.";
+    };
+    overrideGroup = lib.mkOption {
+      type = lib.types.str;
+      default = "wheel";
+      description = ''
+        Members of this group may run `rubato try` and `rubato reset`, which write
+        /run/rubato without a rebuild.
+      '';
+    };
+    devices = lib.mkOption {
+      default = { };
+      description = "Pointers to give a curve, by name. The virtual device is called \"rubato <name>\".";
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            vendor = lib.mkOption {
+              type = hex4;
+              example = "0782";
+              description = "USB/Bluetooth vendor id, 4 hex digits (udevadm info -a: ATTRS{id/vendor}).";
+            };
+            product = lib.mkOption {
+              type = hex4;
+              example = "001b";
+              description = "Product id, 4 hex digits (ATTRS{id/product}).";
+            };
+            settings = lib.mkOption {
+              type = settingsType;
+              default = { };
+              description = "The base curve. See `rubato show <name>` for a value to paste here.";
+            };
+          };
+        }
+      );
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = lib.mapAttrsToList (name: _: {
+      assertion = builtins.match "[A-Za-z0-9_-]+" name != null;
+      message = "services.rubato.devices.${name}: the name may only have letters, digits, - and _.";
+    }) cfg.devices;
+
+    hardware.uinput.enable = true;
+    environment.systemPackages = [ cfg.package ];
+
+    environment.etc = lib.mapAttrs' (
+      name: dev: lib.nameValuePair "rubato/${name}.toml" { source = settingsFile name dev; }
+    ) cfg.devices;
+
+    systemd.tmpfiles.rules = [ "d /run/rubato 0775 root ${cfg.overrideGroup} -" ];
+
+    # 99-local runs after 60-input-id.rules, which sets ID_INPUT_MOUSE.
+    services.udev.extraRules = rules;
+
+    systemd.services =
+      lib.mapAttrs' (name: dev: lib.nameValuePair "rubato-${name}@" (service name dev)) cfg.devices
+      // {
+        # udev acts on SYSTEMD_WANTS when a device appears, so a device that is already
+        # plugged in when a device entry is added would not get an instance. Replay the
+        # rules and start what they name.
+        rubato-attach = lib.mkIf (cfg.devices != { }) {
+          description = "Start rubato for pointers that are already present";
+          wantedBy = [ "multi-user.target" ];
+          after = [
+            "systemd-udevd.service"
+            "systemd-tmpfiles-setup.service"
+          ];
+          restartTriggers = [ rules ];
+          path = [ config.systemd.package ];
+          serviceConfig = {
+            Type = "oneshot";
+            RemainAfterExit = true;
+          };
+          script = ''
+            udevadm trigger --action=change --subsystem-match=input --sysname-match='event*'
+            udevadm settle
+            for node in /dev/input/event*; do
+              wants=$(udevadm info --query=property --property=SYSTEMD_WANTS --value "$node") || continue
+              for unit in $wants; do
+                case $unit in
+                  rubato-*@event*.service) systemctl start --no-block "$unit" ;;
+                esac
+              done
+            done
+          '';
+        };
+      };
+  };
+}

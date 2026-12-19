@@ -1,0 +1,157 @@
+{
+  testers,
+  python3,
+  rubato,
+}:
+
+let
+  py = python3.withPackages (ps: [ ps.evdev ]);
+  tools = ./test-tools.py;
+  gameball = {
+    mode = "linear";
+    sens = 0.12;
+    accel = 0.6;
+    offset = 1.6;
+    cap = 10.0;
+  };
+in
+testers.runNixOSTest {
+  name = "rubato";
+
+  nodes.machine =
+    { pkgs, ... }:
+    {
+      imports = [ ../../modules/rubato.nix ];
+      services.rubato = {
+        enable = true;
+        package = rubato;
+        overrideGroup = "wheel";
+        devices.test = {
+          vendor = "1234";
+          product = "5678";
+          settings = gameball;
+        };
+      };
+      boot.kernelModules = [ "uhid" ];
+      environment.systemPackages = [ py ];
+      users.users.alice = {
+        isNormalUser = true;
+        extraGroups = [ "wheel" ];
+      };
+      users.users.bob.isNormalUser = true;
+    };
+
+  testScript = ''
+    import json
+
+    TOOLS = "${py}/bin/python3 ${tools}"
+    FIFO = "/tmp/fake.fifo"
+
+
+    def collect(*cmds, secs=1.0, phys="rubato-test-mouse"):
+        out = machine.succeed(f"{TOOLS} collect {FIFO} {phys} 'rubato test' {secs} " + " ".join(f"'{c}'" for c in cmds))
+        return json.loads(out.strip().splitlines()[-1])
+
+
+    def instance():
+        out = machine.succeed("systemctl list-units --plain --no-legend --all 'rubato-test@*.service'")
+        return out.split()[0] if out.strip() else None
+
+
+    machine.wait_for_unit("multi-user.target")
+    machine.succeed("test -d /run/rubato", "stat -c %a:%G /run/rubato | grep -x 775:wheel")
+    machine.succeed(f"mkfifo {FIFO}")
+    machine.succeed(f"systemd-run --unit=fake-mouse {TOOLS} fake {FIFO} rubato-test-mouse 1234 5678")
+
+    with subtest("udev starts an instance for the fake mouse, as a sandboxed non-root user"):
+        machine.wait_until_succeeds("systemctl is-active 'rubato-test@event*.service'")
+        unit = instance()
+        pid = machine.succeed(f"systemctl show -p MainPID --value {unit}").strip()
+        user = machine.succeed(f"ps -o user= -p {pid}").strip()
+        print("instance", unit, "pid", pid, "user", user)
+        assert user != "root", user
+        machine.succeed("sleep 1")
+        print(machine.succeed(f"journalctl -u {unit} --no-pager"))
+
+    with subtest("a slow frame is scaled by sens, a fast burst by about 1.1"):
+        r = collect("move 100 0")
+        print("slow", r["out"]["frames"])
+        assert r["out"]["frames"] == [[12, 0]], r
+        r = collect("burst 3 60 -60")
+        print("fast", r["out"]["frames"])
+        assert len(r["out"]["frames"]) == 3, r
+        for fx, fy in r["out"]["frames"][1:]:
+            assert 1.05 <= fx / 60 <= 1.2 and -1.2 <= fy / 60 <= -1.05, r
+        assert r["out"]["frames"][0][0] > 0
+
+    with subtest("buttons pass through"):
+        r = collect("btn 1", "btn 0")
+        print("buttons", r["out"]["keys"])
+        assert r["out"]["keys"] == [[272, 1], [272, 0]], r
+
+    with subtest("the physical device is grabbed: a second reader sees nothing"):
+        r = collect("move 100 0", "btn 1", "btn 0")
+        print("phys", r["phys"], "out", r["out"])
+        assert r["phys"]["events"] == 0 and r["phys"]["frames"] == [], r
+        assert r["out"]["events"] > 0, r
+
+    with subtest("an ungrabbed mouse shows the reader works"):
+        machine.succeed(f"mkfifo {FIFO}.2")
+        machine.succeed(f"systemd-run --unit=fake-mouse2 {TOOLS} fake {FIFO}.2 control-mouse beef 0001")
+        machine.succeed("sleep 1")
+        out = machine.succeed(f"{TOOLS} collect {FIFO}.2 control-mouse control-mouse 1 'move 5 5'")
+        r = json.loads(out.strip().splitlines()[-1])
+        print("control", r["phys"])
+        assert r["phys"]["frames"] == [[5, 5]], r
+        machine.succeed("systemctl list-units --plain --no-legend 'rubato-*@*' | grep -c . | grep -x 1")
+        machine.succeed(f"echo destroy > {FIFO}.2")
+
+    with subtest("rubato try as a member of the override group changes the output"):
+        status, out = machine.execute("su bob -s /bin/sh -c 'rubato try test sens=9' 2>&1")
+        print("bob:", out)
+        assert status != 0 and "Permission denied" in out, (status, out)
+        machine.succeed("su alice -s /bin/sh -c 'rubato try test sens=0.5 && rubato show test' | tee /dev/stderr | grep -i override")
+        machine.succeed("sleep 0.5")
+        r = collect("move 100 0")
+        print("try sens=0.5", r["out"]["frames"])
+        assert r["out"]["frames"] == [[50, 0]], r
+        machine.succeed("su alice -s /bin/sh -c 'rubato try test mode=lut step=1 points=[0,2,4] sens=1'")
+        machine.succeed("sleep 0.5")
+        r = collect("move 50 0")
+        print("try lut", r["out"]["frames"])
+        assert r["out"]["frames"] == [[100, 0]], r
+        status, out = machine.execute("su alice -s /bin/sh -c 'rubato try test sens=nan' 2>&1")
+        assert status != 0, out
+        r = collect("move 50 0")
+        assert r["out"]["frames"] == [[100, 0]], ("an invalid try must not change anything", r)
+        machine.succeed("echo 'sens = ' > /run/rubato/test.toml; sleep 0.5")
+        r = collect("move 50 0")
+        assert r["out"]["frames"] == [[100, 0]], ("an invalid override file keeps the settings", r)
+
+    with subtest("rubato reset restores the base curve"):
+        machine.succeed("su alice -s /bin/sh -c 'rubato reset test'")
+        machine.fail("test -e /run/rubato/test.toml")
+        machine.succeed("sleep 0.5")
+        r = collect("move 100 0")
+        print("reset", r["out"]["frames"])
+        assert r["out"]["frames"] == [[12, 0]], r
+        machine.succeed("rubato show test | grep -i base")
+
+    with subtest("rubato-attach starts instances for devices that are already there"):
+        unit = instance().split()[0]
+        machine.succeed(f"systemctl stop {unit}")
+        machine.fail("systemctl is-active 'rubato-test@event*.service'")
+        machine.succeed("systemctl restart rubato-attach")
+        machine.wait_until_succeeds("systemctl is-active 'rubato-test@event*.service'")
+        machine.succeed("sleep 1")
+        r = collect("move 100 0")
+        assert r["out"]["frames"] == [[12, 0]], r
+
+    with subtest("destroying the device stops the instance"):
+        unit = instance()
+        machine.succeed(f"echo destroy > {FIFO}")
+        machine.wait_until_fails("systemctl is-active 'rubato-test@event*.service'")
+        machine.wait_until_succeeds("! grep -rl 'rubato test' /sys/class/input/*/name")
+        print(machine.succeed("journalctl -u 'rubato-test@*' --no-pager"))
+  '';
+}
