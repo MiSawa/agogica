@@ -90,6 +90,14 @@ pub fn run(name: &str, devnode: &str) -> Result<(), String> {
     let path = devnode;
     let (mut settings, mut source) = load(name);
     let mut dev = RawDevice::open(&path).map_err(|e| format!("{path}: {e}"))?;
+    // The clone copies only keys and relative axes, so an absolute pointer could not move.
+    let rel_xy = dev.supported_relative_axes().is_some_and(|r| {
+        r.contains(RelativeAxisCode::REL_X) && r.contains(RelativeAxisCode::REL_Y)
+    });
+    if !rel_xy || dev.supported_events().contains(EventType::ABSOLUTE) {
+        eprintln!("{path} is not a relative pointer, leaving it alone");
+        return Ok(());
+    }
     let fd = dev.as_raw_fd();
     set_monotonic_clock(fd).map_err(|e| format!("EVIOCSCLOCKID: {e}"))?;
     set_nonblocking(fd).map_err(|e| format!("O_NONBLOCK: {e}"))?;
