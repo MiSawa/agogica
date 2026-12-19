@@ -4,7 +4,7 @@ use crate::curve::Settings;
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AttributeSet, BusType, EventType, InputEvent, InputId, PropType, RelativeAxisCode,
+    AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode, PropType, RelativeAxisCode,
     SynchronizationCode,
 };
 use std::ffi::CString;
@@ -132,6 +132,8 @@ pub fn run(name: &str, devnode: &str, virtual_id: bool) -> Result<(), String> {
     let mut acc = Accelerator::new();
     let mut frame: Vec<InputEvent> = Vec::new();
     let mut dropping = false;
+    // Keys the clone holds down, to resync after a drop.
+    let mut held: AttributeSet<KeyCode> = AttributeSet::new();
 
     loop {
         let mut fds = [
@@ -180,7 +182,16 @@ pub fn run(name: &str, devnode: &str, virtual_id: bool) -> Result<(), String> {
                     } else if ev.code() == SynchronizationCode::SYN_REPORT.0 {
                         if dropping {
                             dropping = false;
+                            resync_keys(&dev, &mut vd, &mut held)
+                                .map_err(|e| format!("key resync: {e}"))?;
                         } else {
+                            for k in frame.iter().filter(|e| e.event_type() == EventType::KEY) {
+                                if k.value() == 0 {
+                                    held.remove(KeyCode(k.code()));
+                                } else {
+                                    held.insert(KeyCode(k.code()));
+                                }
+                            }
                             let t = ev
                                 .timestamp()
                                 .duration_since(UNIX_EPOCH)
@@ -198,6 +209,28 @@ pub fn run(name: &str, devnode: &str, virtual_id: bool) -> Result<(), String> {
             return gone();
         }
     }
+}
+
+/// Events lost in a drop may include key changes: send the clone what differs from the
+/// device's key state now.
+fn resync_keys(
+    dev: &RawDevice,
+    vd: &mut VirtualDevice,
+    held: &mut AttributeSet<KeyCode>,
+) -> io::Result<()> {
+    let now = dev.get_key_state()?;
+    let out: Vec<InputEvent> = dev
+        .supported_keys()
+        .into_iter()
+        .flat_map(|keys| keys.iter())
+        .filter(|&k| now.contains(k) != held.contains(k))
+        .map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(k) as i32))
+        .collect();
+    *held = now;
+    if out.is_empty() {
+        return Ok(());
+    }
+    vd.emit(&out)
 }
 
 fn gone() -> Result<(), String> {
