@@ -111,7 +111,14 @@ let
       ${pointer}, ENV{RUBATO_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rubato-$env{RUBATO_NAME}@%k.service"
     '';
   instances =
-    cfg.devices // lib.optionalAttrs (cfg.default != null) { default.settings = cfg.default; };
+    cfg.devices
+    // lib.optionalAttrs (cfg.default != null) {
+      # It serves many mice, so its clone carries a fixed id that desktop settings can match.
+      default = {
+        settings = cfg.default;
+        virtualId = true;
+      };
+    };
 
   service = name: dev: {
     description = "Pointer curve for ${name} (%I)";
@@ -126,7 +133,9 @@ let
       # node is 0600, and chmod on a file with an ACL changes only the mask, so group::
       # stays ---. A named-group entry does not depend on group::.
       ExecStartPre = "+${pkgs.acl}/bin/setfacl -m g:uinput:rw /dev/uinput";
-      ExecStart = "${lib.getExe cfg.package} run ${name} /dev/input/%i";
+      ExecStart = "${lib.getExe cfg.package} run ${name} /dev/input/%i${
+        lib.optionalString (dev.virtualId or false) " --virtual-id"
+      }";
       Restart = "on-failure";
       RestartSec = 1;
       # The nodes are root:input and /dev/uinput is root:uinput, opened through the
@@ -194,7 +203,8 @@ in
       default = null;
       description = ''
         The curve for every relative pointer that no entry of `devices` matches, except
-        pointing sticks. The virtual device is called "rubato default". Unset leaves
+        pointing sticks. The virtual device is called "rubato default", with bus virtual (0006),
+        vendor 0000 and product 0000 whatever the mouse. Unset leaves
         those pointers alone.
       '';
     };

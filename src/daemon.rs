@@ -4,7 +4,7 @@ use crate::curve::Settings;
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AttributeSet, EventType, InputEvent, PropType, RelativeAxisCode,
+    AttributeSet, BusType, EventType, InputEvent, InputId, PropType, RelativeAxisCode,
     SynchronizationCode,
 };
 use std::ffi::CString;
@@ -86,7 +86,7 @@ fn load(name: &str) -> (Settings, Source) {
     }
 }
 
-pub fn run(name: &str, devnode: &str) -> Result<(), String> {
+pub fn run(name: &str, devnode: &str, virtual_id: bool) -> Result<(), String> {
     let path = devnode;
     let (mut settings, mut source) = load(name);
     let mut dev = RawDevice::open(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -106,7 +106,11 @@ pub fn run(name: &str, devnode: &str) -> Result<(), String> {
     let mut b = VirtualDevice::builder()
         .map_err(|e| format!("/dev/uinput: {e}"))?
         .name(&vname)
-        .input_id(dev.input_id());
+        .input_id(if virtual_id {
+            InputId::new(BusType::BUS_VIRTUAL, 0, 0, 0)
+        } else {
+            dev.input_id()
+        });
     let err = |e: io::Error| format!("uinput setup: {e}");
     if let Some(k) = dev.supported_keys() {
         b = b.with_keys(k).map_err(err)?;
