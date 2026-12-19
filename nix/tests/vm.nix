@@ -31,6 +31,11 @@ testers.runNixOSTest {
           product = "5678";
           settings = gameball;
         };
+        default = {
+          sens = 0.5;
+          accel = 0.0;
+          offset = 0.0;
+        };
       };
       boot.kernelModules = [ "uhid" ];
       environment.systemPackages = [ py ];
@@ -48,8 +53,8 @@ testers.runNixOSTest {
     FIFO = "/tmp/fake.fifo"
 
 
-    def collect(*cmds, secs=1.0, phys="rubato-test-mouse"):
-        out = machine.succeed(f"{TOOLS} collect {FIFO} {phys} 'rubato test' {secs} " + " ".join(f"'{c}'" for c in cmds))
+    def collect(*cmds, secs=1.0, fifo=FIFO, phys="rubato-test-mouse", virt="rubato test"):
+        out = machine.succeed(f"{TOOLS} collect {fifo} {phys} '{virt}' {secs} " + " ".join(f"'{c}'" for c in cmds))
         return json.loads(out.strip().splitlines()[-1])
 
 
@@ -95,12 +100,29 @@ testers.runNixOSTest {
         assert r["phys"]["events"] == 0 and r["phys"]["frames"] == [], r
         assert r["out"]["events"] > 0, r
 
-    with subtest("an ungrabbed mouse shows the reader works"):
+    with subtest("a pointer no entry matches gets the default curve"):
         machine.succeed(f"mkfifo {FIFO}.2")
-        machine.succeed(f"systemd-run --unit=fake-mouse2 {TOOLS} fake {FIFO}.2 control-mouse beef 0001")
+        machine.succeed(f"systemd-run --unit=fake-mouse2 {TOOLS} fake {FIFO}.2 other-mouse beef 0001")
+        machine.wait_until_succeeds("systemctl is-active 'rubato-default@event*.service'")
         machine.succeed("sleep 1")
-        out = machine.succeed(f"{TOOLS} collect {FIFO}.2 control-mouse control-mouse 1 'move 5 5'")
-        r = json.loads(out.strip().splitlines()[-1])
+        r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="rubato default")
+        print("default", r)
+        assert r["out"]["frames"] == [[50, 0]], r
+        assert r["phys"]["events"] == 0, r
+        machine.succeed("rubato show default | grep -i base")
+        machine.succeed("su alice -s /bin/sh -c 'rubato try default sens=1'")
+        machine.succeed("sleep 0.5")
+        r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="rubato default")
+        assert r["out"]["frames"] == [[100, 0]], r
+        machine.succeed("su alice -s /bin/sh -c 'rubato reset default'")
+        machine.succeed("sleep 0.5")
+        r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="rubato default")
+        assert r["out"]["frames"] == [[50, 0]], r
+
+    with subtest("an unserved mouse shows the reader works"):
+        machine.succeed("systemctl stop 'rubato-default@event*.service'")
+        machine.succeed("sleep 1")
+        r = collect("move 5 5", fifo=f"{FIFO}.2", phys="other-mouse", virt="other-mouse")
         print("control", r["phys"])
         assert r["phys"]["frames"] == [[5, 5]], r
         machine.succeed("systemctl list-units --plain --no-legend 'rubato-*@*' | grep -c . | grep -x 1")

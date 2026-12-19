@@ -71,9 +71,22 @@ let
     '';
 
   rule = name: dev: ''
-    ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", SUBSYSTEMS=="input", ATTRS{id/vendor}=="${lib.toLower dev.vendor}", ATTRS{id/product}=="${lib.toLower dev.product}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rubato-${name}@%k.service"
+    ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", SUBSYSTEMS=="input", ATTRS{id/vendor}=="${lib.toLower dev.vendor}", ATTRS{id/product}=="${lib.toLower dev.product}", ENV{RUBATO_NAME}="${name}"
   '';
-  rules = lib.concatStrings (lib.mapAttrsToList rule cfg.devices);
+  pointer = ''ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*"'';
+  rules =
+    # change events keep the properties of the earlier event, so clear the name first.
+    ''
+      ${pointer}, ENV{RUBATO_NAME}=""
+    ''
+    + lib.concatStrings (lib.mapAttrsToList rule cfg.devices)
+    + lib.optionalString (cfg.default != null) ''
+      ${pointer}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{RUBATO_NAME}=="", ENV{RUBATO_NAME}="default"
+    ''
+    + ''
+      ${pointer}, ENV{RUBATO_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rubato-$env{RUBATO_NAME}@%k.service"
+    '';
+  instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { default.settings = cfg.default; };
 
   service = name: dev: {
     description = "Pointer curve for ${name} (%I)";
@@ -147,6 +160,15 @@ in
         /run/rubato without a rebuild.
       '';
     };
+    default = lib.mkOption {
+      type = lib.types.nullOr settingsType;
+      default = null;
+      description = ''
+        The curve for every relative pointer that no entry of `devices` matches, except
+        pointing sticks. The virtual device is called "rubato default". Unset leaves
+        those pointers alone.
+      '';
+    };
     devices = lib.mkOption {
       default = { };
       description = "Pointers to give a curve, by name. The virtual device is called \"rubato <name>\".";
@@ -175,17 +197,24 @@ in
   };
 
   config = lib.mkIf cfg.enable {
-    assertions = lib.mapAttrsToList (name: _: {
-      assertion = builtins.match "[A-Za-z0-9_-]+" name != null;
-      message = "services.rubato.devices.${name}: the name may only have letters, digits, - and _.";
-    }) cfg.devices;
+    assertions =
+      lib.mapAttrsToList (name: _: {
+        assertion = builtins.match "[A-Za-z0-9_-]+" name != null;
+        message = "services.rubato.devices.${name}: the name may only have letters, digits, - and _.";
+      }) cfg.devices
+      ++ [
+        {
+          assertion = !(cfg.devices ? default);
+          message = "services.rubato.devices.default: the name is reserved, use services.rubato.default.";
+        }
+      ];
 
     hardware.uinput.enable = true;
     environment.systemPackages = [ cfg.package ];
 
     environment.etc = lib.mapAttrs' (
       name: dev: lib.nameValuePair "rubato/${name}.toml" { source = settingsFile name dev; }
-    ) cfg.devices;
+    ) instances;
 
     systemd.tmpfiles.rules = [ "d /run/rubato 0775 root ${cfg.overrideGroup} -" ];
 
@@ -193,12 +222,12 @@ in
     services.udev.extraRules = rules;
 
     systemd.services =
-      lib.mapAttrs' (name: dev: lib.nameValuePair "rubato-${name}@" (service name dev)) cfg.devices
+      lib.mapAttrs' (name: dev: lib.nameValuePair "rubato-${name}@" (service name dev)) instances
       // {
         # udev acts on SYSTEMD_WANTS when a device appears, so a device that is already
         # plugged in when a device entry is added would not get an instance. Replay the
         # rules and start what they name.
-        rubato-attach = lib.mkIf (cfg.devices != { }) {
+        rubato-attach = lib.mkIf (instances != { }) {
           description = "Start rubato for pointers that are already present";
           wantedBy = [ "multi-user.target" ];
           after = [
