@@ -169,6 +169,24 @@ testers.runNixOSTest {
         r = collect("move 100 0")
         assert r["out"]["frames"] == [[12, 0]], r
 
+    with subtest("an instance starts when a uaccess ACL on /dev/uinput has group::---"):
+        # logind adds the user entry while the node is still 0600 root:root (Steam tags
+        # uinput uaccess); the later chmod 0660 then changes only the mask.
+        unit = instance()
+        machine.succeed(f"systemctl stop {unit}")
+        machine.succeed("setfacl -b /dev/uinput", "chmod 0600 /dev/uinput", "setfacl -m u:bob:rw /dev/uinput", "chmod 0660 /dev/uinput")
+        acl = machine.succeed("getfacl -p /dev/uinput")
+        print(acl)
+        assert "group::---" in acl.splitlines(), acl
+        machine.succeed("systemctl restart rubato-attach")
+        machine.succeed("sleep 2")
+        journal = machine.succeed(f"journalctl -u {unit} --no-pager")
+        print(journal)
+        assert "Permission denied" not in journal, journal
+        machine.wait_until_succeeds(f"systemctl is-active {unit}")
+        r = collect("move 100 0")
+        assert r["out"]["frames"] == [[12, 0]], r
+
     with subtest("destroying the device stops the instance"):
         unit = instance()
         machine.succeed(f"echo destroy > {FIFO}")
