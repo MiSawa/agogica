@@ -25,6 +25,7 @@ let
   };
 in
 lib.extendDerivation true {
-  # nix build ./modules/dot#rubato.tests.vm
+  # nix build ./modules/dot#rubato.tests.vm (or .settings-required)
   tests.vm = callPackage ./test.nix { rubato = package; };
+  tests.settings-required = callPackage ./settings-required.nix { rubato = package; };
 } package
