@@ -25,11 +25,8 @@ pub enum Curve {
 const LINEAR_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "accel", "offset", "cap"];
 const LUT_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "step", "points"];
 pub const AXIS_KEYS: &[&str] = &["sens_x", "sens_y", "domain_x", "domain_y"];
-/// Every number at most MAX and step at least MIN_STEP keep each product in
-/// Accelerator::frame finite for i32 deltas over at least 0.1 ms; an inf there
-/// would make the carry NaN and every later frame (0, 0).
-const MAX: f64 = 1e6;
-const MIN_STEP: f64 = 1e-6;
+const MAX_FINITE_FRAME_SETTING: f64 = 1e6;
+const MIN_FINITE_FRAME_STEP: f64 = 1e-6;
 
 fn number(v: &Value, key: &str) -> Result<f64, String> {
     let x = match v {
@@ -40,8 +37,8 @@ fn number(v: &Value, key: &str) -> Result<f64, String> {
     if !x.is_finite() {
         return Err(format!("{key}: must be finite"));
     }
-    if x > MAX {
-        return Err(format!("{key}: must be at most {MAX:e}"));
+    if x > MAX_FINITE_FRAME_SETTING {
+        return Err(format!("{key}: must be at most {MAX_FINITE_FRAME_SETTING:e}"));
     }
     Ok(x)
 }
@@ -105,8 +102,8 @@ impl Settings {
             Curve::Linear { accel, offset, cap }
         } else {
             let step = required(t, "step")?;
-            if step < MIN_STEP {
-                return Err(format!("step: must be at least {MIN_STEP:e}"));
+            if step < MIN_FINITE_FRAME_STEP {
+                return Err(format!("step: must be at least {MIN_FINITE_FRAME_STEP:e}"));
             }
             let arr = match t.get("points") {
                 Some(Value::Array(a)) => a,
