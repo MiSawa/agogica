@@ -97,6 +97,10 @@ let
     ];
     restartTriggers = [ config.environment.etc."rubato/${name}.toml".source ];
     serviceConfig = {
+      # A uaccess tag on uinput (Steam's rule) has logind add a user ACL entry while the
+      # node is 0600, and chmod on a file with an ACL changes only the mask, so group::
+      # stays ---. A named-group entry does not depend on group::.
+      ExecStartPre = "+${pkgs.acl}/bin/setfacl -m g:uinput:rw /dev/uinput";
       ExecStart = "${lib.getExe cfg.package} run ${name} /dev/input/%i";
       Restart = "on-failure";
       RestartSec = 1;
@@ -234,7 +238,11 @@ in
             "systemd-udevd.service"
             "systemd-tmpfiles-setup.service"
           ];
-          restartTriggers = [ rules ];
+          # Also the templates, so that instances that failed under an older one start again.
+          restartTriggers = [
+            rules
+          ]
+          ++ lib.mapAttrsToList (name: _: config.systemd.units."rubato-${name}@.service".unit) instances;
           path = [ config.systemd.package ];
           serviceConfig = {
             Type = "oneshot";
