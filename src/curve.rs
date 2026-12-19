@@ -25,6 +25,11 @@ pub enum Curve {
 const LINEAR_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "accel", "offset", "cap"];
 const LUT_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "step", "points"];
 pub const AXIS_KEYS: &[&str] = &["sens_x", "sens_y", "domain_x", "domain_y"];
+/// Every number at most MAX and step at least MIN_STEP keep each product in
+/// Accelerator::frame finite for i32 deltas over at least 0.1 ms; an inf there
+/// would make the carry NaN and every later frame (0, 0).
+const MAX: f64 = 1e6;
+const MIN_STEP: f64 = 1e-6;
 
 fn number(v: &Value, key: &str) -> Result<f64, String> {
     let x = match v {
@@ -34,6 +39,9 @@ fn number(v: &Value, key: &str) -> Result<f64, String> {
     };
     if !x.is_finite() {
         return Err(format!("{key}: must be finite"));
+    }
+    if x > MAX {
+        return Err(format!("{key}: must be at most {MAX:e}"));
     }
     Ok(x)
 }
@@ -97,8 +105,8 @@ impl Settings {
             Curve::Linear { accel, offset, cap }
         } else {
             let step = required(t, "step")?;
-            if step <= 0.0 {
-                return Err("step: must be positive".into());
+            if step < MIN_STEP {
+                return Err(format!("step: must be at least {MIN_STEP:e}"));
             }
             let arr = match t.get("points") {
                 Some(Value::Array(a)) => a,
@@ -306,6 +314,7 @@ mod tests {
         let ok = "mode='linear'\nsens=1\naccel=0.1\noffset=1\n";
         assert!(parse(ok).is_ok());
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,2,2,3]").is_ok());
+        assert!(parse("mode='lut'\nsens=1e6\nstep=1e-6\npoints=[0,1e6]").is_ok());
         for bad in [
             "mode='linear'\nsens=nan\naccel=0.1\noffset=1",
             "mode='linear'\nsens=inf\naccel=0.1\noffset=1",
@@ -331,6 +340,9 @@ mod tests {
             "mode='lut'\nsens=1\nstep=1\npoints=[1,2]\naccel=1",
             "mode='lut'\nsens=1\nstep=1\npoints=[1,2]",
             "mode='lut'\nsens=1\nstep=1\npoints=[0,4,2]",
+            "mode='linear'\nsens=1e7\naccel=0.1\noffset=1",
+            "mode='linear'\nsens=1\naccel=0.1\noffset=1\ncap=1e7",
+            "mode='lut'\nsens=1\nstep=1e-7\npoints=[0,1]",
         ] {
             assert!(parse(bad).is_err(), "accepted: {bad}");
         }

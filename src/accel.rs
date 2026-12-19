@@ -147,6 +147,16 @@ mod tests {
                 panic!("accepted {src:?}; a later (5, 5) frame gave {later:?}");
             }
         }
+        for src in [
+            "mode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\ndomain_x=1e6\ndomain_y=1e6",
+            "mode='lut'\nsens=1e6\nstep=1e-6\npoints=[0,1e6]\nsens_x=1e6\nsens_y=1e6\ndomain_x=1e6\ndomain_y=1e6",
+        ] {
+            let s = Settings::from_table(&src.parse().unwrap()).unwrap();
+            let mut a = Accelerator::new();
+            a.frame(&s, 1_000_000, 1, 0);
+            a.frame(&s, 1_000_000, i32::MAX, i32::MIN);
+            assert_eq!(a.frame(&s, 1_100_000, 1, -1), (i32::MAX, i32::MIN), "{src}");
+        }
     }
 
     #[test]
