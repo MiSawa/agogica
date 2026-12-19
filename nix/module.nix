@@ -110,14 +110,7 @@ let
     + ''
       ${pointer}, ENV{RUBATO_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rubato-$env{RUBATO_NAME}@%k.service"
     '';
-  instances =
-    cfg.devices
-    // lib.optionalAttrs (cfg.default != null) {
-      default = {
-        settings = cfg.default;
-        virtualId = cfg.defaultId;
-      };
-    };
+  instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { default.settings = cfg.default; };
 
   service = name: dev: {
     description = "Pointer curve for ${name} (%I)";
@@ -132,9 +125,7 @@ let
       # node is 0600, and chmod on a file with an ACL changes only the mask, so group::
       # stays ---. A named-group entry does not depend on group::.
       ExecStartPre = "+${pkgs.acl}/bin/setfacl -m g:uinput:rw /dev/uinput";
-      ExecStart = "${lib.getExe cfg.package} run ${name} /dev/input/%i${
-        lib.optionalString (dev ? virtualId) " --virtual-id ${dev.virtualId.vendor}:${dev.virtualId.product}"
-      }";
+      ExecStart = "${lib.getExe cfg.package} run ${name} /dev/input/%i";
       Restart = "on-failure";
       RestartSec = 1;
       # The nodes are root:input and /dev/uinput is root:uinput, opened through the
@@ -197,23 +188,13 @@ in
         /run/rubato without a rebuild.
       '';
     };
-    defaultId = lib.mkOption {
-      type = lib.types.attrsOf hex4;
-      default = {
-        vendor = "0000";
-        product = "0000";
-      };
-      readOnly = true;
-      description = "Vendor and product id of the \"rubato default\" clone, on bus virtual (0006).";
-    };
     default = lib.mkOption {
       type = lib.types.nullOr settingsType;
       default = null;
       description = ''
         The curve for every relative pointer that no entry of `devices` matches, except
-        pointing sticks. The virtual device is called "rubato default", with bus virtual (0006),
-        vendor 0000 and product 0000 whatever the mouse. Unset leaves
-        those pointers alone.
+        pointing sticks. The virtual device is called "rubato default" and keeps the mouse's
+        bus, vendor and product ids. Unset leaves those pointers alone.
       '';
     };
     devices = lib.mkOption {

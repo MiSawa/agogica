@@ -4,7 +4,7 @@ use crate::curve::Settings;
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AttributeSet, BusType, EventType, InputEvent, InputId, KeyCode, PropType, RelativeAxisCode,
+    AttributeSet, EventType, InputEvent, KeyCode, PropType, RelativeAxisCode,
     SynchronizationCode,
 };
 use std::ffi::CString;
@@ -93,7 +93,7 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
     rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
 }
 
-pub fn run(name: &str, devnode: &str, virtual_id: Option<(u16, u16)>) -> Result<(), String> {
+pub fn run(name: &str, devnode: &str) -> Result<(), String> {
     let path = devnode;
     let (mut settings, mut source) = load(name);
     let mut dev = RawDevice::open(&path).map_err(|e| format!("{path}: {e}"))?;
@@ -109,10 +109,7 @@ pub fn run(name: &str, devnode: &str, virtual_id: Option<(u16, u16)>) -> Result<
     let mut b = VirtualDevice::builder()
         .map_err(|e| format!("/dev/uinput: {e}"))?
         .name(&vname)
-        .input_id(match virtual_id {
-            Some((vendor, product)) => InputId::new(BusType::BUS_VIRTUAL, vendor, product, 0),
-            None => dev.input_id(),
-        });
+        .input_id(dev.input_id());
     let err = |e: io::Error| format!("uinput setup: {e}");
     if let Some(k) = dev.supported_keys() {
         b = b.with_keys(k).map_err(err)?;
