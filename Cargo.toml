@@ -1,0 +1,14 @@
+[package]
+name = "rubato"
+version = "0.1.0"
+edition = "2021"
+description = "Per-device pointer acceleration curve for evdev relative pointers"
+
+[dependencies]
+evdev = "0.13"
+libc = "0.2"
+toml = "0.8"
+
+[profile.release]
+lto = true
+opt-level = 3

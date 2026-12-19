@@ -1,0 +1,303 @@
+use toml::{Table, Value};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Settings {
+    pub sens: f64,
+    pub curve: Curve,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Curve {
+    /// Raw Accel "Linear" in Gain mode: the gain (slope of output speed) rises from 1 at
+    /// `offset` by `2 * accel` per count/ms, and stops at `cap` when set.
+    Linear {
+        accel: f64,
+        offset: f64,
+        cap: Option<f64>,
+    },
+    Lut { step: f64, points: Vec<f64> },
+}
+
+const LINEAR_KEYS: &[&str] = &["mode", "sens", "accel", "offset", "cap"];
+const LUT_KEYS: &[&str] = &["mode", "sens", "step", "points"];
+
+fn number(v: &Value, key: &str) -> Result<f64, String> {
+    let x = match v {
+        Value::Float(f) => *f,
+        Value::Integer(i) => *i as f64,
+        other => return Err(format!("{key}: expected a number, got {}", other.type_str())),
+    };
+    if !x.is_finite() {
+        return Err(format!("{key}: must be finite"));
+    }
+    Ok(x)
+}
+
+fn required(t: &Table, key: &str) -> Result<f64, String> {
+    number(t.get(key).ok_or_else(|| format!("{key}: missing"))?, key)
+}
+
+impl Settings {
+    pub fn from_table(t: &Table) -> Result<Settings, String> {
+        let mode = match t.get("mode") {
+            Some(Value::String(s)) => s.as_str(),
+            Some(_) => return Err("mode: expected a string".into()),
+            None => return Err("mode: missing".into()),
+        };
+        let allowed = match mode {
+            "linear" => LINEAR_KEYS,
+            "lut" => LUT_KEYS,
+            other => return Err(format!("mode: unknown mode {other:?} (linear or lut)")),
+        };
+        if let Some(k) = t.keys().find(|k| !allowed.contains(&k.as_str())) {
+            return Err(format!("{k}: unknown key for mode {mode}"));
+        }
+        let sens = required(t, "sens")?;
+        if sens <= 0.0 {
+            return Err("sens: must be positive".into());
+        }
+        let curve = if mode == "linear" {
+            let accel = required(t, "accel")?;
+            if accel < 0.0 {
+                return Err("accel: must not be negative".into());
+            }
+            let offset = required(t, "offset")?;
+            if offset < 0.0 {
+                return Err("offset: must not be negative".into());
+            }
+            let cap = match t.get("cap") {
+                None => None,
+                Some(v) => {
+                    let c = number(v, "cap")?;
+                    if c < 1.0 {
+                        return Err("cap: must be at least 1 (a gain of 1 is no acceleration)".into());
+                    }
+                    Some(c)
+                }
+            };
+            Curve::Linear { accel, offset, cap }
+        } else {
+            let step = required(t, "step")?;
+            if step <= 0.0 {
+                return Err("step: must be positive".into());
+            }
+            let arr = match t.get("points") {
+                Some(Value::Array(a)) => a,
+                Some(_) => return Err("points: expected an array".into()),
+                None => return Err("points: missing".into()),
+            };
+            if arr.len() < 2 {
+                return Err("points: need at least 2 points".into());
+            }
+            let mut points = Vec::with_capacity(arr.len());
+            for p in arr {
+                let x = number(p, "points")?;
+                if x < 0.0 {
+                    return Err("points: must not be negative".into());
+                }
+                points.push(x);
+            }
+            Curve::Lut { step, points }
+        };
+        Ok(Settings { sens, curve })
+    }
+
+    pub fn to_table(&self) -> Table {
+        let mut t = Table::new();
+        match &self.curve {
+            Curve::Linear { accel, offset, cap } => {
+                t.insert("mode".into(), "linear".into());
+                t.insert("sens".into(), self.sens.into());
+                t.insert("accel".into(), (*accel).into());
+                t.insert("offset".into(), (*offset).into());
+                if let Some(c) = cap {
+                    t.insert("cap".into(), (*c).into());
+                }
+            }
+            Curve::Lut { step, points } => {
+                t.insert("mode".into(), "lut".into());
+                t.insert("sens".into(), self.sens.into());
+                t.insert("step".into(), (*step).into());
+                t.insert(
+                    "points".into(),
+                    Value::Array(points.iter().map(|p| Value::Float(*p)).collect()),
+                );
+            }
+        }
+        t
+    }
+
+    pub fn output_speed(&self, v: f64) -> f64 {
+        let f = match &self.curve {
+            Curve::Linear { accel, offset, cap } => linear(*accel, *offset, *cap, v),
+            Curve::Lut { step, points } => lut(*step, points, v),
+        };
+        self.sens * f
+    }
+
+    pub fn multiplier(&self, v: f64) -> f64 {
+        if v <= 0.0 {
+            return self.sens * self.slope_at_zero();
+        }
+        self.output_speed(v) / v
+    }
+
+    fn slope_at_zero(&self) -> f64 {
+        match &self.curve {
+            Curve::Linear { .. } => 1.0,
+            Curve::Lut { step, points } => (points[1] - points[0]) / step,
+        }
+    }
+}
+
+fn linear(accel: f64, offset: f64, cap: Option<f64>, v: f64) -> f64 {
+    if v <= offset {
+        return v;
+    }
+    let d = v - offset;
+    match cap {
+        Some(c) if accel > 0.0 => {
+            let knee = offset + (c - 1.0) / (2.0 * accel);
+            if v <= knee {
+                v + accel * d * d
+            } else {
+                let kd = knee - offset;
+                knee + accel * kd * kd + c * (v - knee)
+            }
+        }
+        _ => v + accel * d * d,
+    }
+}
+
+fn lut(step: f64, points: &[f64], v: f64) -> f64 {
+    let n = points.len();
+    let pos = v / step;
+    let i = if pos >= (n - 1) as f64 {
+        n - 2
+    } else {
+        pos.max(0.0).floor() as usize
+    };
+    let (a, b) = (points[i], points[i + 1]);
+    a + (b - a) * (pos - i as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(s: &str) -> Result<Settings, String> {
+        Settings::from_table(&s.parse::<Table>().unwrap())
+    }
+
+    fn gameball() -> Settings {
+        parse("mode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0").unwrap()
+    }
+
+    fn near(a: f64, b: f64, tol: f64) {
+        assert!((a - b).abs() <= tol, "{a} vs {b} (tol {tol})");
+    }
+    #[test]
+    fn multiplier_at_50_matches_raw_accel() {
+        near(gameball().multiplier(50.0), 1.08, 0.01);
+    }
+
+    #[test]
+    fn output_speed_at_175_matches_raw_accel() {
+        near(gameball().output_speed(175.0), 204.0, 1.0);
+    }
+
+    fn slope(s: &Settings, v: f64) -> f64 {
+        let h = 1e-4;
+        (s.output_speed(v + h) - s.output_speed(v - h)) / (2.0 * h)
+    }
+
+    #[test]
+    fn gain_is_sens_below_offset_and_capped_past_the_knee() {
+        let s = gameball();
+        near(slope(&s, 0.5), 0.12, 1e-6);
+        near(slope(&s, 1.5), 0.12, 1e-6);
+        near(slope(&s, 9.5), 1.2, 1e-6);
+        near(slope(&s, 100.0), 1.2, 1e-6);
+        assert!(slope(&s, 5.0) > 0.12 && slope(&s, 5.0) < 1.2);
+        near(slope(&s, 9.0), 0.12 * (1.0 + 1.2 * 7.4), 1e-6);
+    }
+
+    #[test]
+    fn curve_is_continuous_at_the_offset_and_knee() {
+        let s = gameball();
+        near(s.output_speed(1.6 - 1e-9), s.output_speed(1.6 + 1e-9), 1e-6);
+        let knee = 1.6 + (10.0 - 1.0) / (2.0 * 0.6);
+        near(s.output_speed(knee - 1e-9), s.output_speed(knee + 1e-9), 1e-6);
+    }
+
+    #[test]
+    fn zero_accel_is_the_identity_times_sens() {
+        let s = parse("mode='linear'\nsens=1.0\naccel=0.0\noffset=0.0").unwrap();
+        for v in [0.01, 1.0, 50.0, 500.0] {
+            near(s.output_speed(v), v, 1e-9);
+            near(s.multiplier(v), 1.0, 1e-9);
+        }
+        let s = parse("mode='linear'\nsens=1\naccel=0\noffset=1\ncap=2").unwrap();
+        near(s.output_speed(100.0), 100.0, 1e-9);
+    }
+
+    #[test]
+    fn uncapped_linear_keeps_accelerating() {
+        let s = parse("mode='linear'\nsens=1\naccel=0.5\noffset=1").unwrap();
+        near(s.output_speed(3.0), 3.0 + 0.5 * 4.0, 1e-9);
+    }
+
+    #[test]
+    fn lut_interpolates_and_extrapolates() {
+        let s = parse("mode='lut'\nsens=2\nstep=2\npoints=[0, 4, 6]").unwrap();
+        near(s.output_speed(0.0), 0.0, 1e-9);
+        near(s.output_speed(1.0), 4.0, 1e-9);
+        near(s.output_speed(2.0), 8.0, 1e-9);
+        near(s.output_speed(3.0), 2.0 * 5.0, 1e-9);
+        near(s.output_speed(4.0), 12.0, 1e-9);
+        near(s.output_speed(6.0), 2.0 * 8.0, 1e-9);
+        near(s.output_speed(10.0), 2.0 * 6.0 + 2.0 * 1.0 * 6.0, 1e-9);
+    }
+
+    #[test]
+    fn rejects_bad_input() {
+        let ok = "mode='linear'\nsens=1\naccel=0.1\noffset=1\n";
+        assert!(parse(ok).is_ok());
+        for bad in [
+            "mode='linear'\nsens=nan\naccel=0.1\noffset=1",
+            "mode='linear'\nsens=inf\naccel=0.1\noffset=1",
+            "mode='linear'\nsens=1\naccel=-inf\noffset=1",
+            "mode='linear'\nsens=1\naccel=0.1\noffset=nan",
+            "mode='linear'\nsens=1\naccel=0.1\noffset=1\ncap=inf",
+            "mode='linear'\nsens=-1\naccel=0.1\noffset=1",
+            "mode='linear'\nsens=0\naccel=0.1\noffset=1",
+            "mode='linear'\nsens=1\naccel=-0.1\noffset=1",
+            "mode='linear'\nsens=1\naccel=0.1\noffset=-1",
+            "mode='linear'\nsens=1\naccel=0.1\noffset=1\ncap=0.5",
+            "mode='linear'\nsens=1\naccel=0.1\noffset=1\nbogus=1",
+            "mode='linear'\nsens=1\naccel=0.1\noffset=1\nstep=1",
+            "mode='linear'\nsens='1'\naccel=0.1\noffset=1",
+            "sens=1\naccel=0.1\noffset=1",
+            "mode='cubic'\nsens=1",
+            "mode='linear'\naccel=0.1\noffset=1",
+            "mode='lut'\nsens=1\nstep=1\npoints=[1]",
+            "mode='lut'\nsens=1\nstep=1\npoints=[]",
+            "mode='lut'\nsens=1\nstep=0\npoints=[1,2]",
+            "mode='lut'\nsens=1\nstep=1\npoints=[1,-2]",
+            "mode='lut'\nsens=1\nstep=1\npoints=[1,nan]",
+            "mode='lut'\nsens=1\nstep=1\npoints=[1,2]\naccel=1",
+        ] {
+            assert!(parse(bad).is_err(), "accepted: {bad}");
+        }
+    }
+
+    #[test]
+    fn table_round_trip() {
+        for s in [
+            gameball(),
+            parse("mode='lut'\nsens=1\nstep=1.5\npoints=[0,1,3]").unwrap(),
+        ] {
+            assert_eq!(Settings::from_table(&s.to_table()).unwrap(), s);
+        }
+    }
+}

@@ -1,0 +1,118 @@
+use crate::curve::Settings;
+
+pub const MIN_DT_MS: f64 = 0.1;
+pub const MAX_DT_MS: f64 = 100.0;
+
+#[derive(Debug, Default)]
+pub struct Accelerator {
+    last_us: Option<u64>,
+    carry: (f64, f64),
+}
+
+impl Accelerator {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn reset_timing(&mut self) {
+        self.last_us = None;
+    }
+    pub fn frame(&mut self, s: &Settings, t_us: u64, dx: i32, dy: i32) -> (i32, i32) {
+        if dx == 0 && dy == 0 {
+            return (0, 0);
+        }
+        let dt = match self.last_us {
+            None => MAX_DT_MS,
+            Some(last) => (t_us.saturating_sub(last) as f64 / 1000.0).clamp(MIN_DT_MS, MAX_DT_MS),
+        };
+        self.last_us = Some(t_us);
+        let (fx, fy) = (dx as f64, dy as f64);
+        let v = fx.hypot(fy) / dt;
+        let m = s.multiplier(v);
+        let (ox, cx) = take(fx * m + self.carry.0);
+        let (oy, cy) = take(fy * m + self.carry.1);
+        self.carry = (cx, cy);
+        (ox, oy)
+    }
+}
+
+fn take(x: f64) -> (i32, f64) {
+    let o = x.round();
+    (o as i32, x - o)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use toml::Table;
+
+    fn gameball() -> Settings {
+        let t: Table = "mode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0"
+            .parse()
+            .unwrap();
+        Settings::from_table(&t).unwrap()
+    }
+
+    #[test]
+    fn carry_keeps_slow_motion_totals() {
+        let s = gameball();
+        let mut a = Accelerator::new();
+        let (mut sx, mut sy) = (0, 0);
+        for i in 0..1000u64 {
+            let (x, y) = a.frame(&s, 10_000 + i * 10_000, 1, -1);
+            sx += x;
+            sy += y;
+        }
+        assert!((sx - 120).abs() <= 1, "x total {sx}");
+        assert!((sy + 120).abs() <= 1, "y total {sy}");
+    }
+
+    #[test]
+    fn first_frame_uses_the_longest_interval() {
+        let s = gameball();
+        let mut a = Accelerator::new();
+        assert_eq!(a.frame(&s, 123_456_789, 5, 0), (1, 0));
+    }
+
+    #[test]
+    fn fast_frame_is_near_the_curve() {
+        let s = gameball();
+        let mut a = Accelerator::new();
+        a.frame(&s, 1_000_000, 1, 0);
+        let (x, _) = a.frame(&s, 1_001_000, 50, 0);
+        assert!((53..=55).contains(&x), "{x}");
+    }
+
+    #[test]
+    fn frames_closer_than_the_minimum_interval_stay_bounded() {
+        let s = gameball();
+        let mut a = Accelerator::new();
+        a.frame(&s, 1_000_000, 1, 0);
+        let (x, y) = a.frame(&s, 1_000_020, 10, 10);
+        let max_gain = 1.2;
+        let bound = (10.0_f64 * max_gain).ceil() as i32 + 1;
+        assert!(x.abs() <= bound && y.abs() <= bound, "{x} {y}");
+        let (x, _) = a.frame(&s, 1_000_020, 10, 0);
+        assert!(x.abs() <= bound);
+        let (x, _) = a.frame(&s, 999_000, 10, 0);
+        assert!(x.abs() <= bound);
+    }
+
+    #[test]
+    fn long_idle_is_clamped() {
+        let s = gameball();
+        let mut a = Accelerator::new();
+        a.frame(&s, 1_000_000, 1, 0);
+        let (x, _) = a.frame(&s, 11_000_000, 10, 0);
+        assert_eq!(x, 1);
+    }
+
+    #[test]
+    fn frames_without_motion_do_not_touch_timing() {
+        let s = gameball();
+        let mut a = Accelerator::new();
+        a.frame(&s, 1_000_000, 1, 0);
+        assert_eq!(a.frame(&s, 1_900_000, 0, 0), (0, 0));
+        let (x, _) = a.frame(&s, 1_901_000, 10, 0);
+        assert_eq!(x, 1);
+    }
+}
