@@ -206,6 +206,18 @@ testers.runNixOSTest {
         r = collect("move 100 0")
         assert r["out"]["frames"] == [[12, 0]], r
 
+    with subtest("rubato-attach hands a mouse from the default instance to its named one"):
+        mouse = node("rubato-test-mouse")
+        machine.succeed(f"systemctl stop rubato-test@{mouse}.service")
+        machine.succeed(f"systemctl start rubato-default@{mouse}.service", "sleep 1")
+        machine.succeed(f"systemctl is-active rubato-default@{mouse}.service")
+        machine.succeed("systemctl restart rubato-attach", "sleep 3")
+        print(machine.succeed(f"journalctl -u rubato-default@{mouse} -u rubato-test@{mouse} --no-pager | tail -n 20"))
+        machine.fail(f"systemctl is-active rubato-default@{mouse}.service")
+        machine.succeed(f"systemctl is-active rubato-test@{mouse}.service")
+        r = collect("move 100 0")
+        assert r["out"]["frames"] == [[12, 0]], r
+
     with subtest("destroying the device stops the instance"):
         unit = instance()
         machine.succeed(f"echo destroy > {FIFO}")
