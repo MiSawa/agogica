@@ -132,6 +132,24 @@ mod tests {
     }
 
     #[test]
+    fn settings_that_would_make_the_carry_nan_are_rejected() {
+        for src in [
+            "mode='linear'\nsens=1\naccel=1e308\noffset=0",
+            "mode='lut'\nsens=1\nstep=1\npoints=[0,1e308]",
+            "mode='lut'\nsens=1\nstep=5e-324\npoints=[0,1]",
+        ] {
+            let t: Table = src.parse().unwrap();
+            if let Ok(s) = Settings::from_table(&t) {
+                let mut a = Accelerator::new();
+                a.frame(&s, 1_000_000, 1, 0);
+                a.frame(&s, 1_001_000, 100, 0);
+                let later = a.frame(&s, 1_100_000, 5, 5);
+                panic!("accepted {src:?}; a later (5, 5) frame gave {later:?}");
+            }
+        }
+    }
+
+    #[test]
     fn frames_without_motion_do_not_touch_timing() {
         let s = gameball();
         let mut a = Accelerator::new();
