@@ -40,6 +40,20 @@ let
         default = null;
         description = "Extra output scale for the vertical axis, on top of `sens`. Unset is 1.";
       };
+      domain_x = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = ''
+          Weight of horizontal counts when measuring the speed the curve reads (Raw Accel's
+          Domain), e.g. to even out axes of different resolution. Does not scale the motion.
+          Unset is 1.
+        '';
+      };
+      domain_y = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = "Like `domain_x`, for the vertical axis.";
+      };
       accel = lib.mkOption {
         type = lib.types.nullOr lib.types.number;
         default = null;

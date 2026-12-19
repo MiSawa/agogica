@@ -6,6 +6,10 @@ pub struct Settings {
     /// Per-axis factors on top of `sens`; the speed fed to the curve stays isotropic.
     pub sens_x: f64,
     pub sens_y: f64,
+    /// Per-axis weights on the input when measuring speed (Raw Accel's Domain); the motion
+    /// itself is not scaled by them.
+    pub domain_x: f64,
+    pub domain_y: f64,
     pub curve: Curve,
 }
 
@@ -21,9 +25,9 @@ pub enum Curve {
     Lut { step: f64, points: Vec<f64> },
 }
 
-const LINEAR_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "accel", "offset", "cap"];
-const LUT_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "step", "points"];
-pub const AXIS_KEYS: &[&str] = &["sens_x", "sens_y"];
+const LINEAR_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "accel", "offset", "cap"];
+const LUT_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "step", "points"];
+pub const AXIS_KEYS: &[&str] = &["sens_x", "sens_y", "domain_x", "domain_y"];
 
 fn number(v: &Value, key: &str) -> Result<f64, String> {
     let x = match v {
@@ -73,6 +77,7 @@ impl Settings {
             }
         };
         let (sens_x, sens_y) = (axis("sens_x")?, axis("sens_y")?);
+        let (domain_x, domain_y) = (axis("domain_x")?, axis("domain_y")?);
         let curve = if mode == "linear" {
             let accel = required(t, "accel")?;
             if accel < 0.0 {
@@ -120,6 +125,8 @@ impl Settings {
             sens,
             sens_x,
             sens_y,
+            domain_x,
+            domain_y,
             curve,
         })
     }
@@ -146,7 +153,12 @@ impl Settings {
                 );
             }
         }
-        for (k, v) in [("sens_x", self.sens_x), ("sens_y", self.sens_y)] {
+        for (k, v) in [
+            ("sens_x", self.sens_x),
+            ("sens_y", self.sens_y),
+            ("domain_x", self.domain_x),
+            ("domain_y", self.domain_y),
+        ] {
             if v != 1.0 {
                 t.insert(k.into(), v.into());
             }
@@ -326,7 +338,10 @@ mod tests {
         let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\nsens_y=1.5").unwrap();
         assert_eq!((s.sens_x, s.sens_y), (1.0, 1.5));
         assert_eq!(Settings::from_table(&s.to_table()).unwrap(), s);
-        for bad in ["sens_x=0", "sens_y=-1", "sens_x=nan", "sens_y='2'"] {
+        let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\ndomain_x=0.5").unwrap();
+        assert_eq!((s.domain_x, s.domain_y), (0.5, 1.0));
+        assert_eq!(Settings::from_table(&s.to_table()).unwrap(), s);
+        for bad in ["sens_x=0", "sens_y=-1", "sens_x=nan", "sens_y='2'", "domain_x=0", "domain_y=-1"] {
             assert!(parse(&format!("mode='linear'\nsens=1\naccel=0\noffset=0\n{bad}")).is_err(), "{bad}");
         }
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,1]\nsens_x=2").is_ok());

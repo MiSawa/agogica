@@ -136,6 +136,12 @@ pub fn describe(s: &Settings) -> String {
         ));
     }
     out.push_str("  (speeds in counts/ms)\n");
+    if (s.domain_x, s.domain_y) != (1.0, 1.0) {
+        out.push_str(&format!(
+            "  input speed weighs x by {} and y by {}\n",
+            s.domain_x, s.domain_y
+        ));
+    }
     if (s.sens_x, s.sens_y) != (1.0, 1.0) {
         out.push_str(&format!(
             "  output multiplied by {} on x and {} on y\n",

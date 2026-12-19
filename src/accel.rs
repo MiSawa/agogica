@@ -26,7 +26,7 @@ impl Accelerator {
         };
         self.last_us = Some(t_us);
         let (fx, fy) = (dx as f64, dy as f64);
-        let v = fx.hypot(fy) / dt;
+        let v = (fx * s.domain_x).hypot(fy * s.domain_y) / dt;
         let m = s.multiplier(v);
         let (ox, cx) = take(fx * m * s.sens_x + self.carry.0);
         let (oy, cy) = take(fy * m * s.sens_y + self.carry.1);
@@ -74,6 +74,21 @@ mod tests {
         let s = Settings::from_table(&t).unwrap();
         let mut a = Accelerator::new();
         assert_eq!(a.frame(&s, 1_000_000, 10, 10), (20, 5));
+    }
+
+    #[test]
+    fn domain_weights_change_the_speed_but_not_the_motion() {
+        let t: Table = "mode='linear'\nsens=1\naccel=1\noffset=1\ncap=2\ndomain_y=0.01"
+            .parse()
+            .unwrap();
+        let slow_y = Settings::from_table(&t).unwrap();
+        let mut a = Accelerator::new();
+        a.frame(&slow_y, 1_000_000, 1, 1);
+        assert_eq!(a.frame(&slow_y, 1_001_000, 0, 10), (0, 10));
+        let mut a = Accelerator::new();
+        a.frame(&slow_y, 1_000_000, 1, 1);
+        let (x, _) = a.frame(&slow_y, 1_001_000, 10, 0);
+        assert!(x > 15, "{x}");
     }
 
     #[test]
