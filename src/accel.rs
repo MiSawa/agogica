@@ -28,8 +28,8 @@ impl Accelerator {
         let (fx, fy) = (dx as f64, dy as f64);
         let v = fx.hypot(fy) / dt;
         let m = s.multiplier(v);
-        let (ox, cx) = take(fx * m + self.carry.0);
-        let (oy, cy) = take(fy * m + self.carry.1);
+        let (ox, cx) = take(fx * m * s.sens_x + self.carry.0);
+        let (oy, cy) = take(fy * m * s.sens_y + self.carry.1);
         self.carry = (cx, cy);
         (ox, oy)
     }
@@ -64,6 +64,16 @@ mod tests {
         }
         assert!((sx - 120).abs() <= 1, "x total {sx}");
         assert!((sy + 120).abs() <= 1, "y total {sy}");
+    }
+
+    #[test]
+    fn axis_factors_scale_each_axis_after_the_curve() {
+        let t: Table = "mode='linear'\nsens=1\naccel=0\noffset=0\nsens_x=2\nsens_y=0.5"
+            .parse()
+            .unwrap();
+        let s = Settings::from_table(&t).unwrap();
+        let mut a = Accelerator::new();
+        assert_eq!(a.frame(&s, 1_000_000, 10, 10), (20, 5));
     }
 
     #[test]

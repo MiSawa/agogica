@@ -3,6 +3,9 @@ use toml::{Table, Value};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub sens: f64,
+    /// Per-axis factors on top of `sens`; the speed fed to the curve stays isotropic.
+    pub sens_x: f64,
+    pub sens_y: f64,
     pub curve: Curve,
 }
 
@@ -18,8 +21,9 @@ pub enum Curve {
     Lut { step: f64, points: Vec<f64> },
 }
 
-const LINEAR_KEYS: &[&str] = &["mode", "sens", "accel", "offset", "cap"];
-const LUT_KEYS: &[&str] = &["mode", "sens", "step", "points"];
+const LINEAR_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "accel", "offset", "cap"];
+const LUT_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "step", "points"];
+pub const AXIS_KEYS: &[&str] = &["sens_x", "sens_y"];
 
 fn number(v: &Value, key: &str) -> Result<f64, String> {
     let x = match v {
@@ -56,6 +60,19 @@ impl Settings {
         if sens <= 0.0 {
             return Err("sens: must be positive".into());
         }
+        let axis = |key: &str| -> Result<f64, String> {
+            match t.get(key) {
+                None => Ok(1.0),
+                Some(v) => {
+                    let x = number(v, key)?;
+                    if x <= 0.0 {
+                        return Err(format!("{key}: must be positive"));
+                    }
+                    Ok(x)
+                }
+            }
+        };
+        let (sens_x, sens_y) = (axis("sens_x")?, axis("sens_y")?);
         let curve = if mode == "linear" {
             let accel = required(t, "accel")?;
             if accel < 0.0 {
@@ -99,7 +116,12 @@ impl Settings {
             }
             Curve::Lut { step, points }
         };
-        Ok(Settings { sens, curve })
+        Ok(Settings {
+            sens,
+            sens_x,
+            sens_y,
+            curve,
+        })
     }
 
     pub fn to_table(&self) -> Table {
@@ -122,6 +144,11 @@ impl Settings {
                     "points".into(),
                     Value::Array(points.iter().map(|p| Value::Float(*p)).collect()),
                 );
+            }
+        }
+        for (k, v) in [("sens_x", self.sens_x), ("sens_y", self.sens_y)] {
+            if v != 1.0 {
+                t.insert(k.into(), v.into());
             }
         }
         t
@@ -289,6 +316,20 @@ mod tests {
         ] {
             assert!(parse(bad).is_err(), "accepted: {bad}");
         }
+    }
+
+    #[test]
+    fn axis_factors_default_to_one_and_round_trip() {
+        let s = gameball();
+        assert_eq!((s.sens_x, s.sens_y), (1.0, 1.0));
+        assert!(s.to_table().get("sens_x").is_none());
+        let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\nsens_y=1.5").unwrap();
+        assert_eq!((s.sens_x, s.sens_y), (1.0, 1.5));
+        assert_eq!(Settings::from_table(&s.to_table()).unwrap(), s);
+        for bad in ["sens_x=0", "sens_y=-1", "sens_x=nan", "sens_y='2'"] {
+            assert!(parse(&format!("mode='linear'\nsens=1\naccel=0\noffset=0\n{bad}")).is_err(), "{bad}");
+        }
+        assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,1]\nsens_x=2").is_ok());
     }
 
     #[test]

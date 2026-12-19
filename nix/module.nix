@@ -30,6 +30,16 @@ let
         default = 1.0;
         description = "Output scale, applied after the curve.";
       };
+      sens_x = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = "Extra output scale for the horizontal axis, on top of `sens`. Unset is 1.";
+      };
+      sens_y = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = "Extra output scale for the vertical axis, on top of `sens`. Unset is 1.";
+      };
       accel = lib.mkOption {
         type = lib.types.nullOr lib.types.number;
         default = null;
@@ -81,7 +91,7 @@ let
     ''
     + lib.concatStrings (lib.mapAttrsToList rule cfg.devices)
     + lib.optionalString (cfg.default != null) ''
-      ${pointer}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{RUBATO_NAME}=="", ENV{RUBATO_NAME}="default"
+      ${pointer}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{RUBATO_NAME}=="", ENV{RUBATO_NAME}="default"
     ''
     + ''
       ${pointer}, ENV{RUBATO_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rubato-$env{RUBATO_NAME}@%k.service"

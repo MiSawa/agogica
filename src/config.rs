@@ -70,9 +70,7 @@ pub fn merge(current: &Settings, args: &[String]) -> Result<Settings, String> {
     let mut table = current.to_table();
     if let Some((_, Value::String(m))) = assignments.iter().find(|(k, _)| k == "mode") {
         if table.get("mode").and_then(|v| v.as_str()) != Some(m.as_str()) {
-            let sens = table["sens"].clone();
-            table = Table::new();
-            table.insert("sens".into(), sens);
+            table.retain(|k, _| k == "sens" || crate::curve::AXIS_KEYS.contains(&k.as_ref()));
         }
     }
     for (k, v) in assignments {
@@ -138,6 +136,12 @@ pub fn describe(s: &Settings) -> String {
         ));
     }
     out.push_str("  (speeds in counts/ms)\n");
+    if (s.sens_x, s.sens_y) != (1.0, 1.0) {
+        out.push_str(&format!(
+            "  output multiplied by {} on x and {} on y\n",
+            s.sens_x, s.sens_y
+        ));
+    }
     out
 }
 
@@ -166,9 +170,11 @@ mod tests {
     }
 
     #[test]
-    fn try_with_a_new_mode_keeps_only_sens() {
-        let s = merge(&base(), &args(&["mode=lut", "step=1", "points=[0, 1, 3]"])).unwrap();
+    fn try_with_a_new_mode_keeps_only_sens_and_axis_factors() {
+        let tilted = merge(&base(), &args(&["sens_y=1.5"])).unwrap();
+        let s = merge(&tilted, &args(&["mode=lut", "step=1", "points=[0, 1, 3]"])).unwrap();
         assert_eq!(s.to_table()["sens"].as_float(), Some(0.12));
+        assert_eq!(s.sens_y, 1.5);
         assert!(s.to_table().get("accel").is_none());
         assert!(merge(&base(), &args(&["mode=lut"])).is_err());
         assert!(merge(&base(), &args(&["mode=linear", "sens=1"])).is_ok());
