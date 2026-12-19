@@ -48,6 +48,7 @@ testers.runNixOSTest {
 
   testScript = ''
     import json
+    from datetime import timedelta
 
     TOOLS = "${py}/bin/python3 ${tools}"
     FIFO = "/tmp/fake.fifo"
@@ -61,6 +62,10 @@ testers.runNixOSTest {
     def instance():
         out = machine.succeed("systemctl list-units --plain --no-legend --all 'rubato-test@*.service'")
         return out.split()[0] if out.strip() else None
+
+
+    def node(name):
+        return machine.succeed(f"{TOOLS} node '{name}'").strip()
 
 
     machine.wait_for_unit("multi-user.target")
@@ -100,10 +105,16 @@ testers.runNixOSTest {
         assert r["phys"]["events"] == 0 and r["phys"]["frames"] == [], r
         assert r["out"]["events"] > 0, r
 
+    with subtest("the default curve leaves an absolute pointer alone"):
+        tablet = node("QEMU QEMU USB Tablet")
+        machine.wait_until_fails(f"systemctl is-active rubato-default@{tablet}.service", timeout=timedelta(seconds=10))
+        machine.succeed(f"{TOOLS} grab 'QEMU QEMU USB Tablet'")
+
     with subtest("a pointer no entry matches gets the default curve"):
         machine.succeed(f"mkfifo {FIFO}.2")
         machine.succeed(f"systemd-run --unit=fake-mouse2 {TOOLS} fake {FIFO}.2 other-mouse beef 0001")
-        machine.wait_until_succeeds("systemctl is-active 'rubato-default@event*.service'")
+        mouse2 = node("other-mouse")
+        machine.wait_until_succeeds(f"systemctl is-active rubato-default@{mouse2}.service")
         machine.succeed("sleep 1")
         r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="rubato default")
         print("default", r)

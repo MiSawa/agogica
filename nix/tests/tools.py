@@ -108,5 +108,12 @@ if __name__ == "__main__":
     cmd, args = sys.argv[1], sys.argv[2:]
     if cmd == "fake":
         fake(*args)
+    elif cmd == "node":
+        print(os.path.basename(find(args[0]).path))
+    elif cmd == "grab":
+        # fails with EBUSY while another reader holds the grab
+        d = find(args[0])
+        d.grab()
+        d.ungrab()
     else:
         collect(args[0], args[1], args[2], float(args[3]), args[4:])
