@@ -119,6 +119,12 @@ impl Settings {
                 }
                 points.push(x);
             }
+            if points[0] != 0.0 {
+                return Err("points: the first point must be 0".into());
+            }
+            if points.windows(2).any(|w| w[1] < w[0]) {
+                return Err("points: must not decrease".into());
+            }
             Curve::Lut { step, points }
         };
         Ok(Settings {

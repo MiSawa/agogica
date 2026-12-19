@@ -77,7 +77,7 @@ let
       points = lib.mkOption {
         type = lib.types.nullOr (lib.types.listOf lib.types.number);
         default = null;
-        description = "Lut: output speeds, at least 2.";
+        description = "Lut: output speeds, at least 2, starting at 0 and never decreasing.";
       };
     };
   };
