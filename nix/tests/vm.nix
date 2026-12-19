@@ -130,6 +130,14 @@ testers.runNixOSTest {
         r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="rubato default")
         assert r["out"]["frames"] == [[50, 0]], r
 
+    with subtest("a default clone has a fixed virtual id, a named clone keeps the device's"):
+        ids = machine.succeed("cd /sys/class/input && for d in input*; do echo $(cat $d/name):$(cat $d/id/bustype $d/id/vendor $d/id/product); done")
+        print(ids)
+        lines = ids.splitlines()
+        assert "rubato test:0003 1234 5678" in lines, ids
+        defaults = {l for l in lines if l.startswith("rubato default:")}
+        assert defaults == {"rubato default:0006 0000 0000"}, ids
+
     with subtest("an unserved mouse shows the reader works"):
         machine.succeed("systemctl stop 'rubato-default@event*.service'")
         machine.succeed("sleep 1")
