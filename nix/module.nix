@@ -110,7 +110,8 @@ let
     + ''
       ${pointer}, ENV{RUBATO_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rubato-$env{RUBATO_NAME}@%k.service"
     '';
-  instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { default.settings = cfg.default; };
+  instances =
+    cfg.devices // lib.optionalAttrs (cfg.default != null) { default.settings = cfg.default; };
 
   service = name: dev: {
     description = "Pointer curve for ${name} (%I)";
@@ -201,25 +202,29 @@ in
       default = { };
       description = "Pointers to give a curve, by name. The virtual device is called \"rubato <name>\".";
       type = lib.types.attrsOf (
-        lib.types.submodule {
-          options = {
-            vendor = lib.mkOption {
-              type = hex4;
-              example = "0782";
-              description = "USB/Bluetooth vendor id, 4 hex digits (udevadm info -a: ATTRS{id/vendor}).";
+        lib.types.submodule (
+          { name, ... }:
+          {
+            options = {
+              vendor = lib.mkOption {
+                type = hex4;
+                example = "0782";
+                description = "USB/Bluetooth vendor id, 4 hex digits (udevadm info -a: ATTRS{id/vendor}).";
+              };
+              product = lib.mkOption {
+                type = hex4;
+                example = "001b";
+                description = "Product id, 4 hex digits (ATTRS{id/product}).";
+              };
+              settings = lib.mkOption {
+                type = settingsType;
+                # Left out, a submodule option would take its empty value, which has no curve.
+                default = throw "services.rubato.devices.${name}.settings: not set";
+                description = "The base curve. See `rubato show <name>` for a value to paste here.";
+              };
             };
-            product = lib.mkOption {
-              type = hex4;
-              example = "001b";
-              description = "Product id, 4 hex digits (ATTRS{id/product}).";
-            };
-            settings = lib.mkOption {
-              type = settingsType;
-              default = { };
-              description = "The base curve. See `rubato show <name>` for a value to paste here.";
-            };
-          };
-        }
+          }
+        )
       );
     };
   };
