@@ -302,6 +302,7 @@ mod tests {
     fn rejects_bad_input() {
         let ok = "mode='linear'\nsens=1\naccel=0.1\noffset=1\n";
         assert!(parse(ok).is_ok());
+        assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,2,2,3]").is_ok());
         for bad in [
             "mode='linear'\nsens=nan\naccel=0.1\noffset=1",
             "mode='linear'\nsens=inf\naccel=0.1\noffset=1",
@@ -325,6 +326,8 @@ mod tests {
             "mode='lut'\nsens=1\nstep=1\npoints=[1,-2]",
             "mode='lut'\nsens=1\nstep=1\npoints=[1,nan]",
             "mode='lut'\nsens=1\nstep=1\npoints=[1,2]\naccel=1",
+            "mode='lut'\nsens=1\nstep=1\npoints=[1,2]",
+            "mode='lut'\nsens=1\nstep=1\npoints=[0,4,2]",
         ] {
             assert!(parse(bad).is_err(), "accepted: {bad}");
         }
