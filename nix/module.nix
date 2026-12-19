@@ -193,7 +193,7 @@ in
       default = null;
       description = ''
         The curve for every relative pointer that no entry of `devices` matches, except
-        pointing sticks. The virtual device is called "rubato default" and keeps the mouse's
+        pointing sticks and nodes that also carry keys. The virtual device is called "rubato default" and keeps the mouse's
         bus, vendor and product ids, so desktop settings keyed by id cannot name it ahead of
         time and may add their own acceleration; give such a mouse a `devices` entry instead.
         Unset leaves those pointers alone.
