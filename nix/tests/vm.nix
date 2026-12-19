@@ -218,6 +218,26 @@ testers.runNixOSTest {
         r = collect("move 100 0")
         assert r["out"]["frames"] == [[12, 0]], r
 
+    with subtest("a release lost to a full buffer is resynced, not left held"):
+        unit = instance()
+
+        def keys():
+            return json.loads(machine.succeed(f"{TOOLS} keys 'rubato test'").strip())
+
+        def send(*cmds):
+            for c in cmds:
+                machine.succeed(f"echo '{c}' > {FIFO}", "sleep 0.3")
+
+        send("btn 1")
+        assert keys() == [272], keys()
+        machine.succeed(f"systemctl kill -s STOP {unit}")
+        # Each burst overflows the client buffer, which then keeps only the newest event.
+        send("burst 500 1 1", "btn 0", "burst 500 1 1")
+        machine.succeed(f"systemctl kill -s CONT {unit}", "sleep 0.5")
+        send("move 1 0")
+        print(machine.succeed(f"journalctl -u {unit} --no-pager | tail -n 5"))
+        assert keys() == [], keys()
+
     with subtest("destroying the device stops the instance"):
         unit = instance()
         machine.succeed(f"echo destroy > {FIFO}")

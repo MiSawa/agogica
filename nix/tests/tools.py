@@ -110,6 +110,8 @@ if __name__ == "__main__":
         fake(*args)
     elif cmd == "node":
         print(os.path.basename(find(args[0]).path))
+    elif cmd == "keys":
+        print(json.dumps(find(args[0]).active_keys()))
     elif cmd == "grab":
         # fails with EBUSY while another reader holds the grab
         d = find(args[0])
