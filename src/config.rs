@@ -148,6 +148,12 @@ pub fn describe(s: &Settings) -> String {
             s.sens_x, s.sens_y
         ));
     }
+    if (s.angle_x, s.angle_y) != (0.0, 0.0) {
+        out.push_str(&format!(
+            "  x axis turned {} and y axis {} degrees clockwise\n",
+            s.angle_x, s.angle_y
+        ));
+    }
     out
 }
 
@@ -177,10 +183,11 @@ mod tests {
 
     #[test]
     fn try_with_a_new_mode_keeps_only_sens_and_axis_factors() {
-        let tilted = merge(&base(), &args(&["sens_y=1.5"])).unwrap();
+        let tilted = merge(&base(), &args(&["sens_y=1.5", "angle_x=-10"])).unwrap();
         let s = merge(&tilted, &args(&["mode=lut", "step=1", "points=[0, 1, 3]"])).unwrap();
         assert_eq!(s.to_table()["sens"].as_float(), Some(0.12));
         assert_eq!(s.sens_y, 1.5);
+        assert_eq!((s.angle_x, s.angle_y), (-10.0, 0.0));
         assert!(s.to_table().get("accel").is_none());
         assert!(merge(&base(), &args(&["mode=lut"])).is_err());
         assert!(merge(&base(), &args(&["mode=linear", "sens=1"])).is_ok());
@@ -212,5 +219,7 @@ mod tests {
     fn nix_output_has_floats() {
         let n = to_nix(&base());
         assert!(n.contains("sens = 0.12;") && n.contains("cap = 10.0;") && n.contains("mode = \"linear\";"), "{n}");
+        let n = to_nix(&merge(&base(), &args(&["angle_x=-10", "angle_y=2.5"])).unwrap());
+        assert!(n.contains("angle_x = -10.0;") && n.contains("angle_y = 2.5;"), "{n}");
     }
 }

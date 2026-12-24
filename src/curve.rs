@@ -7,6 +7,12 @@ pub struct Settings {
     pub sens_y: f64,
     pub domain_x: f64,
     pub domain_y: f64,
+    /// Degrees, clockwise on screen (evdev y points down).
+    pub angle_x: f64,
+    pub angle_y: f64,
+    /// Where the x and the y axis go, as the columns of a matrix in row order. Worked out
+    /// once here, so that a frame costs no sin or cos.
+    pub turn: [f64; 4],
     pub curve: Curve,
 }
 
@@ -22,9 +28,12 @@ pub enum Curve {
     Lut { step: f64, points: Vec<f64> },
 }
 
-const LINEAR_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "accel", "offset", "cap"];
-const LUT_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "step", "points"];
-pub const AXIS_KEYS: &[&str] = &["sens_x", "sens_y", "domain_x", "domain_y"];
+const LINEAR_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "angle_x", "angle_y", "accel", "offset", "cap"];
+const LUT_KEYS: &[&str] = &["mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "angle_x", "angle_y", "step", "points"];
+pub const AXIS_KEYS: &[&str] = &["sens_x", "sens_y", "domain_x", "domain_y", "angle_x", "angle_y"];
+const MAX_ANGLE: f64 = 180.0;
+/// Past this the two axes come close to one line, and at 90 they are one.
+const MAX_ANGLE_DIFFERENCE: f64 = 45.0;
 const MAX_FINITE_FRAME_SETTING: f64 = 1e6;
 const MIN_FINITE_FRAME_STEP: f64 = 1e-6;
 
@@ -80,6 +89,23 @@ impl Settings {
         };
         let (sens_x, sens_y) = (axis("sens_x")?, axis("sens_y")?);
         let (domain_x, domain_y) = (axis("domain_x")?, axis("domain_y")?);
+        let angle = |key: &str| -> Result<f64, String> {
+            let x = t.get(key).map_or(Ok(0.0), |v| number(v, key))?;
+            if x.abs() > MAX_ANGLE {
+                return Err(format!("{key}: must be from -{MAX_ANGLE} to {MAX_ANGLE} degrees"));
+            }
+            Ok(x)
+        };
+        let (angle_x, angle_y) = (angle("angle_x")?, angle("angle_y")?);
+        // The determinant of the matrix is cos(angle_x - angle_y), which also covers
+        // pairs like 179 and -179 that are 2 degrees apart.
+        if (angle_x - angle_y).to_radians().cos() < MAX_ANGLE_DIFFERENCE.to_radians().cos() {
+            return Err(format!(
+                "angle_x, angle_y: must be within {MAX_ANGLE_DIFFERENCE} degrees of each other"
+            ));
+        }
+        let (ax, ay) = (angle_x.to_radians(), angle_y.to_radians());
+        let turn = [ax.cos(), -ay.sin(), ax.sin(), ay.cos()];
         let curve = if mode == "linear" {
             let accel = required(t, "accel")?;
             if accel < 0.0 {
@@ -135,6 +161,9 @@ impl Settings {
             sens_y,
             domain_x,
             domain_y,
+            angle_x,
+            angle_y,
+            turn,
             curve,
         })
     }
@@ -168,6 +197,11 @@ impl Settings {
             ("domain_y", self.domain_y),
         ] {
             if v != 1.0 {
+                t.insert(k.into(), v.into());
+            }
+        }
+        for (k, v) in [("angle_x", self.angle_x), ("angle_y", self.angle_y)] {
+            if v != 0.0 {
                 t.insert(k.into(), v.into());
             }
         }
@@ -360,6 +394,24 @@ mod tests {
             assert!(parse(&format!("mode='linear'\nsens=1\naccel=0\noffset=0\n{bad}")).is_err(), "{bad}");
         }
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,1]\nsens_x=2").is_ok());
+    }
+
+    #[test]
+    fn angles_default_to_zero_and_round_trip() {
+        let s = gameball();
+        assert_eq!((s.angle_x, s.angle_y), (0.0, 0.0));
+        assert!(s.to_table().get("angle_x").is_none());
+        let flat = "mode='linear'\nsens=1\naccel=0\noffset=0\n";
+        let s = parse(&format!("{flat}angle_x=-10\nangle_y=3.5")).unwrap();
+        assert_eq!((s.angle_x, s.angle_y), (-10.0, 3.5));
+        assert_eq!(Settings::from_table(&s.to_table()).unwrap(), s);
+        for ok in ["angle_x=180\nangle_y=180", "angle_x=179\nangle_y=-179", "angle_x=45", "angle_y=-45", "angle_x=-20\nangle_y=25"] {
+            assert!(parse(&format!("{flat}{ok}")).is_ok(), "{ok}");
+        }
+        for bad in ["angle_x=181\nangle_y=180", "angle_y=-180.5\nangle_x=-180", "angle_x=46", "angle_x=90", "angle_y=-60", "angle_x=-30\nangle_y=30", "angle_x=nan", "angle_y='3'"] {
+            assert!(parse(&format!("{flat}{bad}")).is_err(), "{bad}");
+        }
+        assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,1]\nangle_x=2").is_ok());
     }
 
     #[test]

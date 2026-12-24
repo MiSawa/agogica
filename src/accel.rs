@@ -28,8 +28,9 @@ impl Accelerator {
         let (fx, fy) = (dx as f64, dy as f64);
         let v = (fx * s.domain_x).hypot(fy * s.domain_y) / dt;
         let m = s.multiplier(v);
-        let (ox, cx) = take(fx * m * s.sens_x + self.carry.0);
-        let (oy, cy) = take(fy * m * s.sens_y + self.carry.1);
+        let [xx, xy, yx, yy] = s.turn;
+        let (ox, cx) = take((xx * fx + xy * fy) * m * s.sens_x + self.carry.0);
+        let (oy, cy) = take((yx * fx + yy * fy) * m * s.sens_y + self.carry.1);
         self.carry = (cx, cy);
         (ox, oy)
     }
@@ -74,6 +75,58 @@ mod tests {
         let s = Settings::from_table(&t).unwrap();
         let mut a = Accelerator::new();
         assert_eq!(a.frame(&s, 1_000_000, 10, 10), (20, 5));
+    }
+
+    fn flat(extra: &str) -> Settings {
+        let t: Table = format!("mode='linear'\nsens=1\naccel=0\noffset=0\n{extra}").parse().unwrap();
+        Settings::from_table(&t).unwrap()
+    }
+
+    #[test]
+    fn positive_angles_turn_the_motion_clockwise_on_screen() {
+        let s = flat("angle_x=90\nangle_y=90");
+        assert_eq!(Accelerator::new().frame(&s, 1_000_000, 10, 0), (0, 10));
+        assert_eq!(Accelerator::new().frame(&s, 1_000_000, 0, 10), (-10, 0));
+        let s = flat("angle_x=180\nangle_y=180");
+        assert_eq!(Accelerator::new().frame(&s, 1_000_000, 10, -4), (-10, 4));
+    }
+
+    #[test]
+    fn each_angle_turns_only_its_own_axis() {
+        let s = flat("angle_x=30");
+        assert_eq!(Accelerator::new().frame(&s, 1_000_000, 100, 0), (87, 50));
+        assert_eq!(Accelerator::new().frame(&s, 1_000_000, 0, 100), (0, 100));
+        let s = flat("angle_y=-30");
+        assert_eq!(Accelerator::new().frame(&s, 1_000_000, 100, 0), (100, 0));
+        assert_eq!(Accelerator::new().frame(&s, 1_000_000, 0, 100), (50, 87));
+    }
+
+    #[test]
+    fn the_turn_comes_after_the_curve_and_before_the_axis_factors() {
+        let s = flat("angle_x=90\nangle_y=90\nsens_x=2\nsens_y=0.5");
+        assert_eq!(Accelerator::new().frame(&s, 1_000_000, 10, 0), (0, 5));
+        assert_eq!(Accelerator::new().frame(&s, 1_000_000, 0, 10), (-20, 0));
+        let t: Table = "mode='linear'\nsens=1\naccel=1\noffset=1\ncap=2\ndomain_y=0.01\nangle_x=90\nangle_y=90"
+            .parse()
+            .unwrap();
+        let s = Settings::from_table(&t).unwrap();
+        let mut a = Accelerator::new();
+        a.frame(&s, 1_000_000, 1, 1);
+        assert_eq!(a.frame(&s, 1_001_000, 0, 10), (-10, 0));
+    }
+
+    #[test]
+    fn carry_keeps_the_angle_in_slow_motion() {
+        let s = flat("angle_x=10\nangle_y=10");
+        let mut a = Accelerator::new();
+        let (mut sx, mut sy) = (0, 0);
+        for i in 0..1000u64 {
+            let (x, y) = a.frame(&s, 10_000 + i * 10_000, 1, 0);
+            sx += x;
+            sy += y;
+        }
+        assert!((sx - 985).abs() <= 1, "x total {sx}");
+        assert!((sy - 174).abs() <= 1, "y total {sy}");
     }
 
     #[test]
@@ -149,6 +202,7 @@ mod tests {
         }
         for src in [
             "mode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\ndomain_x=1e6\ndomain_y=1e6",
+            "mode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\nangle_x=20\nangle_y=-25",
             "mode='lut'\nsens=1e6\nstep=1e-6\npoints=[0,1e6]\nsens_x=1e6\nsens_y=1e6\ndomain_x=1e6\ndomain_y=1e6",
         ] {
             let s = Settings::from_table(&src.parse().unwrap()).unwrap();

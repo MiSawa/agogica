@@ -160,6 +160,13 @@ testers.runNixOSTest {
         r = collect("move 50 0")
         print("try lut", r["out"]["frames"])
         assert r["out"]["frames"] == [[100, 0]], r
+        machine.succeed("su alice -s /bin/sh -c 'rubato try test angle_x=90 angle_y=90'")
+        machine.succeed("sleep 0.5")
+        r = collect("move 50 0")
+        print("try angle", r["out"]["frames"])
+        assert r["out"]["frames"] == [[0, 100]], r
+        machine.succeed("su alice -s /bin/sh -c 'rubato try test angle_x=0 angle_y=0'")
+        machine.succeed("sleep 0.5")
         status, out = machine.execute("su alice -s /bin/sh -c 'rubato try test sens=nan' 2>&1")
         assert status != 0, out
         r = collect("move 50 0")

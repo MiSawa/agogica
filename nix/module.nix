@@ -54,6 +54,22 @@ let
         default = null;
         description = "Like `domain_x`, for the vertical axis.";
       };
+      angle_x = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = ''
+          Degrees to turn the direction of horizontal counts, clockwise on screen, from -180
+          to 180. It is the correction: when rolling the ball sideways drifts the cursor 10
+          degrees clockwise, set -10. Applied after the curve and before `sens_x`/`sens_y`;
+          the speed the curve reads does not change. Must be within 45 degrees of `angle_y`;
+          the same value in both is a plain rotation. Unset is 0.
+        '';
+      };
+      angle_y = lib.mkOption {
+        type = lib.types.nullOr lib.types.number;
+        default = null;
+        description = "Like `angle_x`, for the direction of vertical counts.";
+      };
       accel = lib.mkOption {
         type = lib.types.nullOr lib.types.number;
         default = null;
