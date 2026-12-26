@@ -136,7 +136,7 @@ pub fn remove_override(name: &str) -> Result<(), String> {
 pub fn option_path(name: &str) -> String {
     match name {
         "default" => "services.agogica.default".into(),
-        _ => format!("services.agogica.devices.{name}"),
+        _ => format!("services.agogica.devices.{name:?}"),
     }
 }
 
@@ -144,6 +144,8 @@ pub fn to_nix(s: &PointerConfig) -> String {
     fn val(v: &Value) -> String {
         match v {
             Value::String(s) => format!("{s:?}"),
+            // Nix has no float without a point, such as the 5e-5 that {:?} writes.
+            Value::Float(f) if f.abs() < 1e-4 && *f != 0.0 => format!("{f}"),
             Value::Float(f) => format!("{f:?}"),
             Value::Integer(i) => format!("{i}.0"),
             Value::Array(a) => format!(
@@ -265,7 +267,7 @@ mod tests {
 
     #[test]
     fn show_names_the_option_the_settings_belong_to() {
-        assert_eq!(option_path("mx-ergo"), "services.agogica.devices.mx-ergo");
+        assert_eq!(option_path("2nd-ergo"), "services.agogica.devices.\"2nd-ergo\"");
         assert_eq!(option_path("default"), "services.agogica.default");
     }
 
@@ -274,6 +276,15 @@ mod tests {
         assert!(valid_name("mx-ergo") && valid_name("test_1"));
         for bad in ["", "../x", "a/b", "a b", ".x", "a@b"] {
             assert!(!valid_name(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn nix_output_writes_small_numbers_without_an_exponent() {
+        let s = merge(&base(), &args(&["pointer.sens=5e-5", "pointer.accel=0", "pointer.angle_x=-2.5e-7"])).unwrap();
+        let n = to_nix(&s.pointer);
+        for line in ["sens = 0.00005;", "accel = 0.0;", "angle_x = -0.00000025;"] {
+            assert!(n.contains(line), "{n}");
         }
     }
 

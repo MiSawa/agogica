@@ -104,6 +104,7 @@ let
       type = pointerType;
       # Left out, a submodule option would take its empty value, which has no curve.
       default = throw "services.agogica.${option}.pointer: not set";
+      defaultText = lib.literalMD "none, must be set";
       description = "How motion moves the cursor. See `agogica show <name>` for a value to paste here.";
     };
 

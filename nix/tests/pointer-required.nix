@@ -1,7 +1,9 @@
-# Settings without pointer must fail at eval, not later in `agogica check` at build.
+# Settings without pointer must fail at eval, not later in `agogica check` at build, and
+# that must not keep the options from being documented.
 {
   lib,
   nixos,
+  nixosOptionsDoc,
   runCommand,
   agogica,
 }:
@@ -36,9 +38,12 @@ let
     };
   default = extra: evaluates "default" { default = extra; };
   pointer.accel = 0.5;
+  docs = nixosOptionsDoc {
+    options = { inherit ((nixos ../module.nix).options.services) agogica; };
+  };
 in
 assert lib.assertMsg (device { inherit pointer; }) "a device with pointer does not evaluate";
 assert lib.assertMsg (!device { }) "a device without pointer evaluates";
 assert lib.assertMsg (default { inherit pointer; }) "a default with pointer does not evaluate";
 assert lib.assertMsg (!default { }) "a default without pointer evaluates";
-runCommand "agogica-pointer-required" { } "touch $out"
+runCommand "agogica-pointer-required" { } "ln -s ${docs.optionsJSON} $out"
