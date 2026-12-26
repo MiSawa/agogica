@@ -9,7 +9,7 @@ let
   tomlFormat = pkgs.formats.toml { };
   hex4 = lib.types.strMatching "[0-9a-fA-F]{4}";
 
-  settingsType = lib.types.submodule {
+  pointerType = lib.types.submodule {
     options = {
       mode = lib.mkOption {
         type = lib.types.enum [
@@ -98,12 +98,21 @@ let
     };
   };
 
+  pointerOption =
+    option:
+    lib.mkOption {
+      type = pointerType;
+      # Left out, a submodule option would take its empty value, which has no curve.
+      default = throw "services.agogica.${option}.pointer: not set";
+      description = "How motion moves the cursor. See `agogica show <name>` for a value to paste here.";
+    };
+
   settingsFile =
     name: dev:
     let
-      generated = tomlFormat.generate "agogica-${name}.toml" (
-        lib.filterAttrs (_: v: v != null) dev.settings
-      );
+      generated = tomlFormat.generate "agogica-${name}.toml" {
+        pointer = lib.filterAttrs (_: v: v != null) dev.pointer;
+      };
     in
     pkgs.runCommand "agogica-${name}.toml" { nativeBuildInputs = [ cfg.package ]; } ''
       agogica check ${generated}
@@ -126,7 +135,7 @@ let
     + ''
       ${pointer}, ENV{AGOGICA_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-$env{AGOGICA_NAME}@%k.service"
     '';
-  instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { default.settings = cfg.default; };
+  instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { inherit (cfg) default; };
 
   service = name: dev: {
     description = "Pointer curve for ${name} (%I)";
@@ -205,10 +214,12 @@ in
       '';
     };
     default = lib.mkOption {
-      type = lib.types.nullOr settingsType;
+      type = lib.types.nullOr (
+        lib.types.submodule { options.pointer = pointerOption "default"; }
+      );
       default = null;
       description = ''
-        The curve for every relative pointer that no entry of `devices` matches, except
+        The settings for every relative pointer that no entry of `devices` matches, except
         pointing sticks and nodes that also carry keys. The virtual device is called "agogica default" and keeps the mouse's
         bus, vendor and product ids, so desktop settings keyed by id cannot name it ahead of
         time and may add their own acceleration; give such a mouse a `devices` entry instead.
@@ -233,12 +244,7 @@ in
                 example = "001b";
                 description = "Product id, 4 hex digits (ATTRS{id/product}).";
               };
-              settings = lib.mkOption {
-                type = settingsType;
-                # Left out, a submodule option would take its empty value, which has no curve.
-                default = throw "services.agogica.devices.${name}.settings: not set";
-                description = "The base curve. See `agogica show <name>` for a value to paste here.";
-              };
+              pointer = pointerOption "devices.${name}";
             };
           }
         )

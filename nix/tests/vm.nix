@@ -29,9 +29,9 @@ testers.runNixOSTest {
         devices.test = {
           vendor = "1234";
           product = "5678";
-          settings = gameball;
+          pointer = gameball;
         };
-        default = {
+        default.pointer = {
           sens = 0.5;
           accel = 0.0;
           offset = 0.0;
@@ -121,7 +121,7 @@ testers.runNixOSTest {
         assert r["out"]["frames"] == [[50, 0]], r
         assert r["phys"]["events"] == 0, r
         machine.succeed("agogica show default | grep -i base")
-        machine.succeed("su alice -s /bin/sh -c 'agogica try default sens=1'")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try default pointer.sens=1'")
         machine.succeed("sleep 0.5")
         r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="agogica default")
         assert r["out"]["frames"] == [[100, 0]], r
@@ -147,27 +147,27 @@ testers.runNixOSTest {
         machine.succeed(f"echo destroy > {FIFO}.2")
 
     with subtest("agogica try as a member of the override group changes the output"):
-        status, out = machine.execute("su bob -s /bin/sh -c 'agogica try test sens=9' 2>&1")
+        status, out = machine.execute("su bob -s /bin/sh -c 'agogica try test pointer.sens=9' 2>&1")
         print("bob:", out)
         assert status != 0 and "Permission denied" in out, (status, out)
-        machine.succeed("su alice -s /bin/sh -c 'agogica try test sens=0.5 && agogica show test' | tee /dev/stderr | grep -i override")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try test pointer.sens=0.5 && agogica show test' | tee /dev/stderr | grep -i override")
         machine.succeed("sleep 0.5")
         r = collect("move 100 0")
         print("try sens=0.5", r["out"]["frames"])
         assert r["out"]["frames"] == [[50, 0]], r
-        machine.succeed("su alice -s /bin/sh -c 'agogica try test mode=lut step=1 points=[0,2,4] sens=1'")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try test pointer.mode=lut pointer.step=1 pointer.points=[0,2,4] pointer.sens=1'")
         machine.succeed("sleep 0.5")
         r = collect("move 50 0")
         print("try lut", r["out"]["frames"])
         assert r["out"]["frames"] == [[100, 0]], r
-        machine.succeed("su alice -s /bin/sh -c 'agogica try test angle_x=90 angle_y=90'")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try test pointer.angle_x=90 pointer.angle_y=90'")
         machine.succeed("sleep 0.5")
         r = collect("move 50 0")
         print("try angle", r["out"]["frames"])
         assert r["out"]["frames"] == [[0, 100]], r
-        machine.succeed("su alice -s /bin/sh -c 'agogica try test angle_x=0 angle_y=0'")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try test pointer.angle_x=0 pointer.angle_y=0'")
         machine.succeed("sleep 0.5")
-        status, out = machine.execute("su alice -s /bin/sh -c 'agogica try test sens=nan' 2>&1")
+        status, out = machine.execute("su alice -s /bin/sh -c 'agogica try test pointer.sens=nan' 2>&1")
         assert status != 0, out
         r = collect("move 50 0")
         assert r["out"]["frames"] == [[100, 0]], ("an invalid try must not change anything", r)

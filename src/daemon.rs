@@ -1,6 +1,5 @@
 use crate::accel::{Accelerator, PointerTransform};
-use crate::config::{self, Source};
-use crate::curve::PointerConfig;
+use crate::config::{self, DeviceConfig, Source};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
@@ -72,7 +71,7 @@ fn drain(fd: &OwnedFd) {
     }
 }
 
-fn load(name: &str) -> (PointerConfig, Source) {
+fn load(name: &str) -> (DeviceConfig, Source) {
     match config::effective(name) {
         Ok(r) => r,
         Err(e) => {
@@ -95,8 +94,8 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
 
 pub fn run(name: &str, devnode: &str) -> Result<(), String> {
     let path = devnode;
-    let (mut pointer, mut source) = load(name);
-    let mut transform = PointerTransform::from(&pointer);
+    let (mut current, mut source) = load(name);
+    let mut transform = PointerTransform::from(&current.pointer);
     let mut dev = RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?;
     if !is_relative_pointer(&dev) {
         eprintln!("{path} is not a relative pointer, leaving it alone");
@@ -156,11 +155,11 @@ pub fn run(name: &str, devnode: &str) -> Result<(), String> {
             }
             match config::effective(name) {
                 Ok((s, src)) => {
-                    if s != pointer || src != source {
+                    if s != current || src != source {
                         eprintln!("settings reloaded ({src:?})");
                     }
-                    transform = PointerTransform::from(&s);
-                    pointer = s;
+                    transform = PointerTransform::from(&s.pointer);
+                    current = s;
                     source = src;
                 }
                 Err(e) => eprintln!("keeping current settings: {e}"),

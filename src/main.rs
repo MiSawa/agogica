@@ -7,7 +7,8 @@ use std::process::ExitCode;
 
 const USAGE: &str = "usage:
   agogica run <name> <devnode>       serve one device (started by udev)
-  agogica try <name> key=value...    change the settings until `reset` or reboot
+  agogica try <name> pointer.key=value...
+                                     change the settings until `reset` or reboot
   agogica reset <name>               drop the override
   agogica show <name>                effective settings, curve table and a Nix attrset
   agogica check <file>               validate a settings file";
@@ -42,7 +43,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             let (current, _) = config::effective(name)?;
             let next = config::merge(&current, &rest[1..])?;
             config::write_override(name, &next)?;
-            print!("{}", config::describe(&next));
+            print!("{}", config::describe(&next.pointer));
             Ok(())
         }
         "reset" => {
@@ -57,8 +58,8 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
                 config::Source::Override => config::override_path(name),
             };
             println!("{name}: {src:?} settings from {}\n", file.display());
-            print!("{}", config::describe(&s));
-            println!("\nservices.agogica.devices.{name}.settings = {}", config::to_nix(&s));
+            print!("{}", config::describe(&s.pointer));
+            println!("\n{}.pointer = {};", config::option_path(name), config::to_nix(&s.pointer));
             Ok(())
         }
         "check" => {

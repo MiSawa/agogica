@@ -36,10 +36,34 @@ pub fn read_table(path: &std::path::Path) -> Result<Table, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn read_settings(path: &std::path::Path) -> Result<PointerConfig, String> {
-    PointerConfig::from_table(&read_table(path)?).map_err(|e| format!("{}: {e}", path.display()))
+/// One device's settings file, a table for each part.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DeviceConfig {
+    pub pointer: PointerConfig,
 }
-pub fn effective(name: &str) -> Result<(PointerConfig, Source), String> {
+
+impl DeviceConfig {
+    pub fn from_table(t: &Table) -> Result<DeviceConfig, String> {
+        if let Some(k) = t.keys().find(|k| *k != "pointer") {
+            return Err(format!("{k}: unknown key outside [pointer]"));
+        }
+        let pointer = match t.get("pointer") {
+            Some(Value::Table(p)) => PointerConfig::from_table(p).map_err(|e| format!("pointer.{e}"))?,
+            Some(_) => return Err("pointer: expected a table".into()),
+            None => return Err("pointer: missing".into()),
+        };
+        Ok(DeviceConfig { pointer })
+    }
+
+    pub fn to_table(&self) -> Table {
+        Table::from_iter([("pointer".to_string(), Value::Table(self.pointer.to_table()))])
+    }
+}
+
+pub fn read_settings(path: &std::path::Path) -> Result<DeviceConfig, String> {
+    DeviceConfig::from_table(&read_table(path)?).map_err(|e| format!("{}: {e}", path.display()))
+}
+pub fn effective(name: &str) -> Result<(DeviceConfig, Source), String> {
     let o = override_path(name);
     if o.exists() {
         return Ok((read_settings(&o)?, Source::Override));
@@ -65,21 +89,26 @@ pub fn parse_assignments(args: &[String]) -> Result<Vec<(String, Value)>, String
     }
     Ok(out)
 }
-pub fn merge(current: &PointerConfig, args: &[String]) -> Result<PointerConfig, String> {
-    let assignments = parse_assignments(args)?;
-    let mut table = current.to_table();
+pub fn merge(current: &DeviceConfig, args: &[String]) -> Result<DeviceConfig, String> {
+    let mut assignments = Vec::new();
+    for (k, v) in parse_assignments(args)? {
+        let key = k
+            .strip_prefix("pointer.")
+            .ok_or_else(|| format!("{k}: unknown key (expected pointer.<key>)"))?;
+        assignments.push((key.to_string(), v));
+    }
+    let mut table = current.pointer.to_table();
     if let Some((_, Value::String(m))) = assignments.iter().find(|(k, _)| k == "mode")
         && table.get("mode").and_then(|v| v.as_str()) != Some(m.as_str())
     {
         table.retain(|k, _| k == "sens" || crate::curve::AXIS_KEYS.contains(&k));
     }
-    for (k, v) in assignments {
-        table.insert(k, v);
-    }
-    PointerConfig::from_table(&table)
+    table.extend(assignments);
+    let pointer = PointerConfig::from_table(&table).map_err(|e| format!("pointer.{e}"))?;
+    Ok(DeviceConfig { pointer })
 }
 
-pub fn write_override(name: &str, s: &PointerConfig) -> Result<(), String> {
+pub fn write_override(name: &str, s: &DeviceConfig) -> Result<(), String> {
     let path = override_path(name);
     let tmp = path.with_file_name(format!(".{name}.toml.tmp{}", std::process::id()));
     let text = toml::to_string(&s.to_table()).map_err(|e| e.to_string())?;
@@ -104,6 +133,13 @@ pub fn remove_override(name: &str) -> Result<(), String> {
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
+pub fn option_path(name: &str) -> String {
+    match name {
+        "default" => "services.agogica.default".into(),
+        _ => format!("services.agogica.devices.{name}"),
+    }
+}
+
 pub fn to_nix(s: &PointerConfig) -> String {
     fn val(v: &Value) -> String {
         match v {
@@ -161,11 +197,11 @@ pub fn describe(s: &PointerConfig) -> String {
 mod tests {
     use super::*;
 
-    fn base() -> PointerConfig {
-        let t: Table = "mode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0"
+    fn base() -> DeviceConfig {
+        let t: Table = "[pointer]\nmode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0"
             .parse()
             .unwrap();
-        PointerConfig::from_table(&t).unwrap()
+        DeviceConfig::from_table(&t).unwrap()
     }
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -174,8 +210,8 @@ mod tests {
 
     #[test]
     fn try_changes_only_the_given_keys() {
-        let s = merge(&base(), &args(&["sens=0.2", "cap=5"])).unwrap();
-        let t = s.to_table();
+        let s = merge(&base(), &args(&["pointer.sens=0.2", "pointer.cap=5"])).unwrap();
+        let t = s.pointer.to_table();
         assert_eq!(t["sens"].as_float(), Some(0.2));
         assert_eq!(t["cap"].as_float(), Some(5.0));
         assert_eq!(t["accel"].as_float(), Some(0.6));
@@ -183,25 +219,27 @@ mod tests {
 
     #[test]
     fn try_with_a_new_mode_keeps_only_sens_and_axis_factors() {
-        let tilted = merge(&base(), &args(&["sens_y=1.5", "angle_x=-10"])).unwrap();
-        let s = merge(&tilted, &args(&["mode=lut", "step=1", "points=[0, 1, 3]"])).unwrap();
-        assert_eq!(s.to_table()["sens"].as_float(), Some(0.12));
-        assert_eq!(s.sens_y, 1.5);
-        assert_eq!((s.angle_x, s.angle_y), (-10.0, 0.0));
-        assert!(s.to_table().get("accel").is_none());
-        assert!(merge(&base(), &args(&["mode=lut"])).is_err());
-        assert!(merge(&base(), &args(&["mode=linear", "sens=1"])).is_ok());
+        let tilted = merge(&base(), &args(&["pointer.sens_y=1.5", "pointer.angle_x=-10"])).unwrap();
+        let s = merge(&tilted, &args(&["pointer.mode=lut", "pointer.step=1", "pointer.points=[0, 1, 3]"])).unwrap();
+        assert_eq!(s.pointer.to_table()["sens"].as_float(), Some(0.12));
+        assert_eq!(s.pointer.sens_y, 1.5);
+        assert_eq!((s.pointer.angle_x, s.pointer.angle_y), (-10.0, 0.0));
+        assert!(s.pointer.to_table().get("accel").is_none());
+        assert!(merge(&base(), &args(&["pointer.mode=lut"])).is_err());
+        assert!(merge(&base(), &args(&["pointer.mode=linear", "pointer.sens=1"])).is_ok());
     }
 
     #[test]
     fn try_rejects_bad_values() {
         for bad in [
-            &["sens=nan"][..],
-            &["sens=-1"],
-            &["bogus=1"],
-            &["sens"],
-            &["sens=abc"],
-            &["step=1"],
+            &["pointer.sens=nan"][..],
+            &["pointer.sens=-1"],
+            &["pointer.bogus=1"],
+            &["pointer.sens"],
+            &["sens=1"],
+            &["scroll.sens=1"],
+            &["pointer.sens=abc"],
+            &["pointer.step=1"],
         ] {
             assert!(merge(&base(), &args(bad)).is_err(), "{bad:?}");
         }
@@ -210,8 +248,25 @@ mod tests {
     #[test]
     fn the_table_includes_sens() {
         // 0.12 * (9.1 + 0.6 * 7.5^2 + 10 * (50 - 9.1)), past the knee at 9.1
-        let row = describe(&base()).lines().find(|l| l.trim_start().starts_with("50 ")).unwrap().to_string();
+        let row = describe(&base().pointer).lines().find(|l| l.trim_start().starts_with("50 ")).unwrap().to_string();
         assert_eq!(row.split_whitespace().collect::<Vec<_>>(), ["50", "54.222", "1.084"]);
+    }
+
+    #[test]
+    fn a_settings_file_is_one_pointer_table() {
+        let parse = |s: &str| DeviceConfig::from_table(&s.parse().unwrap());
+        let pointer = "[pointer]\nmode='linear'\nsens=1\naccel=0\noffset=0\n";
+        let s = parse(pointer).unwrap();
+        assert_eq!(DeviceConfig::from_table(&s.to_table()).unwrap(), s);
+        for bad in ["", "pointer=1", "mode='linear'\nsens=1\naccel=0\noffset=0", &format!("{pointer}[scroll]\nsens=1")] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn show_names_the_option_the_settings_belong_to() {
+        assert_eq!(option_path("mx-ergo"), "services.agogica.devices.mx-ergo");
+        assert_eq!(option_path("default"), "services.agogica.default");
     }
 
     #[test]
@@ -224,9 +279,9 @@ mod tests {
 
     #[test]
     fn nix_output_has_floats() {
-        let n = to_nix(&base());
+        let n = to_nix(&base().pointer);
         assert!(n.contains("sens = 0.12;") && n.contains("cap = 10.0;") && n.contains("mode = \"linear\";"), "{n}");
-        let n = to_nix(&merge(&base(), &args(&["angle_x=-10", "angle_y=2.5"])).unwrap());
+        let n = to_nix(&merge(&base(), &args(&["pointer.angle_x=-10", "pointer.angle_y=2.5"])).unwrap().pointer);
         assert!(n.contains("angle_x = -10.0;") && n.contains("angle_y = 2.5;"), "{n}");
     }
 }

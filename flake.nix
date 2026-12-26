@@ -19,7 +19,7 @@
           checks = {
             package = self'.packages.default;
             vm = pkgs.callPackage ./nix/tests/vm.nix { agogica = self'.packages.default; };
-            settings-required = pkgs.callPackage ./nix/tests/settings-required.nix {
+            pointer-required = pkgs.callPackage ./nix/tests/pointer-required.nix {
               agogica = self'.packages.default;
             };
           };
