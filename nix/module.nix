@@ -44,8 +44,9 @@ let
         type = lib.types.nullOr lib.types.number;
         default = null;
         description = ''
-          Weight of horizontal counts when measuring the speed the curve reads (Raw Accel's
-          Domain), e.g. to even out axes of different resolution. Does not scale the motion.
+          Weight of horizontal motion, once turned by `angle_x` and `angle_y`, when measuring
+          the speed the curve reads (Raw Accel's Domain), e.g. to even out axes of different
+          resolution. Does not scale the motion.
           Unset is 1.
         '';
       };
@@ -60,9 +61,10 @@ let
         description = ''
           Degrees to turn the direction of horizontal counts, clockwise on screen, from -180
           to 180. It is the correction: when rolling the ball sideways drifts the cursor 10
-          degrees clockwise, set -10. Applied after the curve and before `sens_x`/`sens_y`;
-          the speed the curve reads does not change. Must be within 45 degrees of `angle_y`;
-          the same value in both is a plain rotation. Unset is 0.
+          degrees clockwise, set -10. Applied first: the curve reads the speed of the corrected
+          motion, and `domain_x`/`domain_y` and `sens_x`/`sens_y` act on the corrected axes.
+          Must be within 45 degrees of `angle_y`; the same value in both is a plain rotation.
+          Unset is 0.
         '';
       };
       angle_y = lib.mkOption {

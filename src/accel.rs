@@ -4,25 +4,30 @@ pub const MIN_DT_MS: f64 = 0.1;
 pub const MAX_DT_MS: f64 = 100.0;
 
 /// What a frame needs of a `PointerConfig`, worked out once, so that a frame costs no sin or cos.
+/// Both matrices turn each axis first, and are in row order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PointerTransform {
-    /// Turns each axis and applies `sens`, `sens_x` and `sens_y`, in row order.
-    matrix: [f64; 4],
-    /// Weighs each axis in the speed the curve reads.
-    domain: (f64, f64),
+    /// Then weighs each axis by `domain_x` and `domain_y`, for the speed the curve reads.
+    speed: [f64; 4],
+    /// Then applies `sens`, `sens_x` and `sens_y`, for the motion.
+    motion: [f64; 4],
     curve: Curve,
 }
 
 impl From<&PointerConfig> for PointerTransform {
     fn from(c: &PointerConfig) -> Self {
         let (ax, ay) = (c.angle_x.to_radians(), c.angle_y.to_radians());
-        let (sx, sy) = (c.sens * c.sens_x, c.sens * c.sens_y);
+        let turn_then_scale = |x: f64, y: f64| [x * ax.cos(), -x * ay.sin(), y * ax.sin(), y * ay.cos()];
         PointerTransform {
-            matrix: [sx * ax.cos(), -sx * ay.sin(), sy * ax.sin(), sy * ay.cos()],
-            domain: (c.domain_x, c.domain_y),
+            speed: turn_then_scale(c.domain_x, c.domain_y),
+            motion: turn_then_scale(c.sens * c.sens_x, c.sens * c.sens_y),
             curve: c.curve.clone(),
         }
     }
+}
+
+fn apply([xx, xy, yx, yy]: [f64; 4], x: f64, y: f64) -> (f64, f64) {
+    (xx * x + xy * y, yx * x + yy * y)
 }
 
 #[derive(Debug, Default)]
@@ -48,11 +53,11 @@ impl Accelerator {
         };
         self.last_us = Some(t_us);
         let (fx, fy) = (dx as f64, dy as f64);
-        let v = (fx * t.domain.0).hypot(fy * t.domain.1) / dt;
-        let m = t.curve.multiplier(v);
-        let [xx, xy, yx, yy] = t.matrix;
-        let (ox, cx) = take((xx * fx + xy * fy) * m + self.carry.0);
-        let (oy, cy) = take((yx * fx + yy * fy) * m + self.carry.1);
+        let (wx, wy) = apply(t.speed, fx, fy);
+        let m = t.curve.multiplier(wx.hypot(wy) / dt);
+        let (mx, my) = apply(t.motion, fx, fy);
+        let (ox, cx) = take(mx * m + self.carry.0);
+        let (oy, cy) = take(my * m + self.carry.1);
         self.carry = (cx, cy);
         (ox, oy)
     }
@@ -128,17 +133,41 @@ mod tests {
     }
 
     #[test]
-    fn the_turn_comes_after_the_curve_and_before_the_axis_factors() {
+    fn the_axis_factors_come_after_the_turn() {
         let s = flat("angle_x=90\nangle_y=90\nsens_x=2\nsens_y=0.5");
         assert_eq!(Accelerator::new().frame(&s, 1_000_000, 10, 0), (0, 5));
         assert_eq!(Accelerator::new().frame(&s, 1_000_000, 0, 10), (-20, 0));
-        let t: Table = "mode='linear'\nsens=1\naccel=1\noffset=1\ncap=2\ndomain_y=0.01\nangle_x=90\nangle_y=90"
-            .parse()
-            .unwrap();
-        let s = transform(&t);
+    }
+
+    /// One frame of `d` 1 ms after a first frame, which only starts the clock.
+    fn after_1ms(settings: &str, d: (i32, i32)) -> (i32, i32) {
+        let s = transform(&settings.parse().unwrap());
         let mut a = Accelerator::new();
         a.frame(&s, 1_000_000, 1, 1);
-        assert_eq!(a.frame(&s, 1_001_000, 0, 10), (-10, 0));
+        a.carry = (0.0, 0.0);
+        a.frame(&s, 1_001_000, d.0, d.1)
+    }
+
+    #[test]
+    fn domain_weighs_the_turned_axes() {
+        let s = "mode='linear'\nsens=1\naccel=1\noffset=1\ncap=2\ndomain_y=0.01\nangle_x=90\nangle_y=90";
+        // Turned onto x, which counts in full: 1.5 + 0.5^2 + 2 * (10 - 1.5)
+        assert_eq!(after_1ms(s, (0, 10)), (-19, 0));
+        // Turned onto y, which hardly counts: too slow to accelerate
+        assert_eq!(after_1ms(s, (10, 0)), (0, 10));
+    }
+
+    #[test]
+    fn the_curve_reads_the_speed_of_the_turned_motion() {
+        // (10, 10) becomes (7.07, 17.07), 18.48 long, and the multiplier is 1 + speed.
+        let s = "mode='linear'\nsens=1\naccel=1\noffset=0\nangle_x=45";
+        assert_eq!(after_1ms(s, (10, 10)), (138, 333));
+    }
+
+    #[test]
+    fn sens_does_not_change_the_speed_the_curve_reads() {
+        let s = "mode='linear'\naccel=1\noffset=0\nsens=2\nsens_x=3";
+        assert_eq!(after_1ms(s, (3, 4)), (3 * 6 * 6, 4 * 6 * 2));
     }
 
     #[test]
