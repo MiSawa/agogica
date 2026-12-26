@@ -68,10 +68,10 @@ pub fn parse_assignments(args: &[String]) -> Result<Vec<(String, Value)>, String
 pub fn merge(current: &Settings, args: &[String]) -> Result<Settings, String> {
     let assignments = parse_assignments(args)?;
     let mut table = current.to_table();
-    if let Some((_, Value::String(m))) = assignments.iter().find(|(k, _)| k == "mode") {
-        if table.get("mode").and_then(|v| v.as_str()) != Some(m.as_str()) {
-            table.retain(|k, _| k == "sens" || crate::curve::AXIS_KEYS.contains(&k.as_ref()));
-        }
+    if let Some((_, Value::String(m))) = assignments.iter().find(|(k, _)| k == "mode")
+        && table.get("mode").and_then(|v| v.as_str()) != Some(m.as_str())
+    {
+        table.retain(|k, _| k == "sens" || crate::curve::AXIS_KEYS.contains(&k));
     }
     for (k, v) in assignments {
         table.insert(k, v);

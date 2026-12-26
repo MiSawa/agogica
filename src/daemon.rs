@@ -96,7 +96,7 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
 pub fn run(name: &str, devnode: &str) -> Result<(), String> {
     let path = devnode;
     let (mut settings, mut source) = load(name);
-    let mut dev = RawDevice::open(&path).map_err(|e| format!("{path}: {e}"))?;
+    let mut dev = RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?;
     if !is_relative_pointer(&dev) {
         eprintln!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
