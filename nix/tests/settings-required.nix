@@ -10,7 +10,7 @@ let
   etcSource =
     device:
     (nixos {
-      imports = [ ../../modules/rubato.nix ];
+      imports = [ ../module.nix ];
       services.rubato = {
         enable = true;
         package = rubato;

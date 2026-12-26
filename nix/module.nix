@@ -192,8 +192,8 @@ in
     enable = lib.mkEnableOption "per-device pointer acceleration curves (rubato)";
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.dot.rubato;
-      defaultText = lib.literalExpression "pkgs.dot.rubato";
+      default = pkgs.callPackage ./package.nix { };
+      defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { }";
       description = "The rubato package.";
     };
     overrideGroup = lib.mkOption {

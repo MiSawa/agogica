@@ -6,7 +6,7 @@
 
 let
   py = python3.withPackages (ps: [ ps.evdev ]);
-  tools = ./test-tools.py;
+  tools = ./tools.py;
   gameball = {
     mode = "linear";
     sens = 0.12;
@@ -21,7 +21,7 @@ testers.runNixOSTest {
   nodes.machine =
     { pkgs, ... }:
     {
-      imports = [ ../../modules/rubato.nix ];
+      imports = [ ../module.nix ];
       services.rubato = {
         enable = true;
         package = rubato;
