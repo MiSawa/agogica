@@ -1,6 +1,6 @@
-use crate::accel::Accelerator;
+use crate::accel::{Accelerator, PointerTransform};
 use crate::config::{self, Source};
-use crate::curve::Settings;
+use crate::curve::PointerConfig;
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
@@ -72,7 +72,7 @@ fn drain(fd: &OwnedFd) {
     }
 }
 
-fn load(name: &str) -> (Settings, Source) {
+fn load(name: &str) -> (PointerConfig, Source) {
     match config::effective(name) {
         Ok(r) => r,
         Err(e) => {
@@ -95,7 +95,8 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
 
 pub fn run(name: &str, devnode: &str) -> Result<(), String> {
     let path = devnode;
-    let (mut settings, mut source) = load(name);
+    let (mut pointer, mut source) = load(name);
+    let mut transform = PointerTransform::from(&pointer);
     let mut dev = RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?;
     if !is_relative_pointer(&dev) {
         eprintln!("{path} is not a relative pointer, leaving it alone");
@@ -155,10 +156,11 @@ pub fn run(name: &str, devnode: &str) -> Result<(), String> {
             }
             match config::effective(name) {
                 Ok((s, src)) => {
-                    if s != settings || src != source {
+                    if s != pointer || src != source {
                         eprintln!("settings reloaded ({src:?})");
                     }
-                    settings = s;
+                    transform = PointerTransform::from(&s);
+                    pointer = s;
                     source = src;
                 }
                 Err(e) => eprintln!("keeping current settings: {e}"),
@@ -194,7 +196,7 @@ pub fn run(name: &str, devnode: &str) -> Result<(), String> {
                                 .timestamp()
                                 .duration_since(UNIX_EPOCH)
                                 .map_or(0, |d| d.as_micros() as u64);
-                            flush(&mut vd, &mut acc, &settings, t, &frame)
+                            flush(&mut vd, &mut acc, &transform, t, &frame)
                                 .map_err(|e| format!("uinput write: {e}"))?;
                         }
                         frame.clear();
@@ -239,7 +241,7 @@ fn gone() -> Result<(), String> {
 fn flush(
     vd: &mut VirtualDevice,
     acc: &mut Accelerator,
-    s: &Settings,
+    transform: &PointerTransform,
     t_us: u64,
     frame: &[InputEvent],
 ) -> io::Result<()> {
@@ -254,7 +256,7 @@ fn flush(
             out.push(*ev);
         }
     }
-    let (ox, oy) = acc.frame(s, t_us, dx, dy);
+    let (ox, oy) = acc.frame(transform, t_us, dx, dy);
     if ox != 0 {
         out.push(InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_X.0, ox));
     }

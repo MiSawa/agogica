@@ -1,7 +1,8 @@
 use toml::{Table, Value};
 
+/// The settings as they are written. `accel::PointerTransform` is what a frame uses.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Settings {
+pub struct PointerConfig {
     pub sens: f64,
     pub sens_x: f64,
     pub sens_y: f64,
@@ -10,9 +11,6 @@ pub struct Settings {
     /// Degrees, clockwise on screen (evdev y points down).
     pub angle_x: f64,
     pub angle_y: f64,
-    /// Where the x and the y axis go, as the columns of a matrix in row order. Worked out
-    /// once here, so that a frame costs no sin or cos.
-    pub turn: [f64; 4],
     pub curve: Curve,
 }
 
@@ -56,8 +54,8 @@ fn required(t: &Table, key: &str) -> Result<f64, String> {
     number(t.get(key).ok_or_else(|| format!("{key}: missing"))?, key)
 }
 
-impl Settings {
-    pub fn from_table(t: &Table) -> Result<Settings, String> {
+impl PointerConfig {
+    pub fn from_table(t: &Table) -> Result<PointerConfig, String> {
         let mode = match t.get("mode") {
             Some(Value::String(s)) => s.as_str(),
             Some(_) => return Err("mode: expected a string".into()),
@@ -104,8 +102,6 @@ impl Settings {
                 "angle_x, angle_y: must be within {MAX_ANGLE_DIFFERENCE} degrees of each other"
             ));
         }
-        let (ax, ay) = (angle_x.to_radians(), angle_y.to_radians());
-        let turn = [ax.cos(), -ay.sin(), ax.sin(), ay.cos()];
         let curve = if mode == "linear" {
             let accel = required(t, "accel")?;
             if accel < 0.0 {
@@ -155,7 +151,7 @@ impl Settings {
             }
             Curve::Lut { step, points }
         };
-        Ok(Settings {
+        Ok(PointerConfig {
             sens,
             sens_x,
             sens_y,
@@ -163,7 +159,6 @@ impl Settings {
             domain_y,
             angle_x,
             angle_y,
-            turn,
             curve,
         })
     }
@@ -207,24 +202,25 @@ impl Settings {
         }
         t
     }
+}
 
+impl Curve {
     pub fn output_speed(&self, v: f64) -> f64 {
-        let f = match &self.curve {
+        match self {
             Curve::Linear { accel, offset, cap } => linear(*accel, *offset, *cap, v),
             Curve::Lut { step, points } => lut(*step, points, v),
-        };
-        self.sens * f
+        }
     }
 
     pub fn multiplier(&self, v: f64) -> f64 {
         if v <= 0.0 {
-            return self.sens * self.slope_at_zero();
+            return self.slope_at_zero();
         }
         self.output_speed(v) / v
     }
 
     fn slope_at_zero(&self) -> f64 {
-        match &self.curve {
+        match self {
             Curve::Linear { .. } => 1.0,
             Curve::Lut { step, points } => (points[1] - points[0]) / step,
         }
@@ -266,12 +262,20 @@ fn lut(step: f64, points: &[f64], v: f64) -> f64 {
 mod tests {
     use super::*;
 
-    fn parse(s: &str) -> Result<Settings, String> {
-        Settings::from_table(&s.parse::<Table>().unwrap())
+    fn parse(s: &str) -> Result<PointerConfig, String> {
+        PointerConfig::from_table(&s.parse::<Table>().unwrap())
     }
 
-    fn gameball() -> Settings {
+    fn gameball() -> PointerConfig {
         parse("mode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0").unwrap()
+    }
+
+    fn output_speed(s: &PointerConfig, v: f64) -> f64 {
+        s.sens * s.curve.output_speed(v)
+    }
+
+    fn multiplier(s: &PointerConfig, v: f64) -> f64 {
+        s.sens * s.curve.multiplier(v)
     }
 
     fn near(a: f64, b: f64, tol: f64) {
@@ -279,17 +283,17 @@ mod tests {
     }
     #[test]
     fn multiplier_at_50_matches_raw_accel() {
-        near(gameball().multiplier(50.0), 1.08, 0.01);
+        near(multiplier(&gameball(), 50.0), 1.08, 0.01);
     }
 
     #[test]
     fn output_speed_at_175_matches_raw_accel() {
-        near(gameball().output_speed(175.0), 204.0, 1.0);
+        near(output_speed(&gameball(), 175.0), 204.0, 1.0);
     }
 
-    fn slope(s: &Settings, v: f64) -> f64 {
+    fn slope(s: &PointerConfig, v: f64) -> f64 {
         let h = 1e-4;
-        (s.output_speed(v + h) - s.output_speed(v - h)) / (2.0 * h)
+        (output_speed(s, v + h) - output_speed(s, v - h)) / (2.0 * h)
     }
 
     #[test]
@@ -306,38 +310,38 @@ mod tests {
     #[test]
     fn curve_is_continuous_at_the_offset_and_knee() {
         let s = gameball();
-        near(s.output_speed(1.6 - 1e-9), s.output_speed(1.6 + 1e-9), 1e-6);
+        near(output_speed(&s, 1.6 - 1e-9), output_speed(&s, 1.6 + 1e-9), 1e-6);
         let knee = 1.6 + (10.0 - 1.0) / (2.0 * 0.6);
-        near(s.output_speed(knee - 1e-9), s.output_speed(knee + 1e-9), 1e-6);
+        near(output_speed(&s, knee - 1e-9), output_speed(&s, knee + 1e-9), 1e-6);
     }
 
     #[test]
     fn zero_accel_is_the_identity_times_sens() {
         let s = parse("mode='linear'\nsens=1.0\naccel=0.0\noffset=0.0").unwrap();
         for v in [0.01, 1.0, 50.0, 500.0] {
-            near(s.output_speed(v), v, 1e-9);
-            near(s.multiplier(v), 1.0, 1e-9);
+            near(output_speed(&s, v), v, 1e-9);
+            near(multiplier(&s, v), 1.0, 1e-9);
         }
         let s = parse("mode='linear'\nsens=1\naccel=0\noffset=1\ncap=2").unwrap();
-        near(s.output_speed(100.0), 100.0, 1e-9);
+        near(output_speed(&s, 100.0), 100.0, 1e-9);
     }
 
     #[test]
     fn uncapped_linear_keeps_accelerating() {
         let s = parse("mode='linear'\nsens=1\naccel=0.5\noffset=1").unwrap();
-        near(s.output_speed(3.0), 3.0 + 0.5 * 4.0, 1e-9);
+        near(output_speed(&s, 3.0), 3.0 + 0.5 * 4.0, 1e-9);
     }
 
     #[test]
     fn lut_interpolates_and_extrapolates() {
         let s = parse("mode='lut'\nsens=2\nstep=2\npoints=[0, 4, 6]").unwrap();
-        near(s.output_speed(0.0), 0.0, 1e-9);
-        near(s.output_speed(1.0), 4.0, 1e-9);
-        near(s.output_speed(2.0), 8.0, 1e-9);
-        near(s.output_speed(3.0), 2.0 * 5.0, 1e-9);
-        near(s.output_speed(4.0), 12.0, 1e-9);
-        near(s.output_speed(6.0), 2.0 * 8.0, 1e-9);
-        near(s.output_speed(10.0), 2.0 * 6.0 + 2.0 * 1.0 * 6.0, 1e-9);
+        near(output_speed(&s, 0.0), 0.0, 1e-9);
+        near(output_speed(&s, 1.0), 4.0, 1e-9);
+        near(output_speed(&s, 2.0), 8.0, 1e-9);
+        near(output_speed(&s, 3.0), 2.0 * 5.0, 1e-9);
+        near(output_speed(&s, 4.0), 12.0, 1e-9);
+        near(output_speed(&s, 6.0), 2.0 * 8.0, 1e-9);
+        near(output_speed(&s, 10.0), 2.0 * 6.0 + 2.0 * 1.0 * 6.0, 1e-9);
     }
 
     #[test]
@@ -386,10 +390,10 @@ mod tests {
         assert!(s.to_table().get("sens_x").is_none());
         let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\nsens_y=1.5").unwrap();
         assert_eq!((s.sens_x, s.sens_y), (1.0, 1.5));
-        assert_eq!(Settings::from_table(&s.to_table()).unwrap(), s);
+        assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
         let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\ndomain_x=0.5").unwrap();
         assert_eq!((s.domain_x, s.domain_y), (0.5, 1.0));
-        assert_eq!(Settings::from_table(&s.to_table()).unwrap(), s);
+        assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
         for bad in ["sens_x=0", "sens_y=-1", "sens_x=nan", "sens_y='2'", "domain_x=0", "domain_y=-1"] {
             assert!(parse(&format!("mode='linear'\nsens=1\naccel=0\noffset=0\n{bad}")).is_err(), "{bad}");
         }
@@ -404,7 +408,7 @@ mod tests {
         let flat = "mode='linear'\nsens=1\naccel=0\noffset=0\n";
         let s = parse(&format!("{flat}angle_x=-10\nangle_y=3.5")).unwrap();
         assert_eq!((s.angle_x, s.angle_y), (-10.0, 3.5));
-        assert_eq!(Settings::from_table(&s.to_table()).unwrap(), s);
+        assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
         for ok in ["angle_x=180\nangle_y=180", "angle_x=179\nangle_y=-179", "angle_x=45", "angle_y=-45", "angle_x=-20\nangle_y=25"] {
             assert!(parse(&format!("{flat}{ok}")).is_ok(), "{ok}");
         }
@@ -420,7 +424,7 @@ mod tests {
             gameball(),
             parse("mode='lut'\nsens=1\nstep=1.5\npoints=[0,1,3]").unwrap(),
         ] {
-            assert_eq!(Settings::from_table(&s.to_table()).unwrap(), s);
+            assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
         }
     }
 }

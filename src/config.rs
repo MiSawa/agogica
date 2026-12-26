@@ -1,4 +1,4 @@
-use crate::curve::Settings;
+use crate::curve::PointerConfig;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
@@ -36,10 +36,10 @@ pub fn read_table(path: &std::path::Path) -> Result<Table, String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-pub fn read_settings(path: &std::path::Path) -> Result<Settings, String> {
-    Settings::from_table(&read_table(path)?).map_err(|e| format!("{}: {e}", path.display()))
+pub fn read_settings(path: &std::path::Path) -> Result<PointerConfig, String> {
+    PointerConfig::from_table(&read_table(path)?).map_err(|e| format!("{}: {e}", path.display()))
 }
-pub fn effective(name: &str) -> Result<(Settings, Source), String> {
+pub fn effective(name: &str) -> Result<(PointerConfig, Source), String> {
     let o = override_path(name);
     if o.exists() {
         return Ok((read_settings(&o)?, Source::Override));
@@ -65,7 +65,7 @@ pub fn parse_assignments(args: &[String]) -> Result<Vec<(String, Value)>, String
     }
     Ok(out)
 }
-pub fn merge(current: &Settings, args: &[String]) -> Result<Settings, String> {
+pub fn merge(current: &PointerConfig, args: &[String]) -> Result<PointerConfig, String> {
     let assignments = parse_assignments(args)?;
     let mut table = current.to_table();
     if let Some((_, Value::String(m))) = assignments.iter().find(|(k, _)| k == "mode")
@@ -76,10 +76,10 @@ pub fn merge(current: &Settings, args: &[String]) -> Result<Settings, String> {
     for (k, v) in assignments {
         table.insert(k, v);
     }
-    Settings::from_table(&table)
+    PointerConfig::from_table(&table)
 }
 
-pub fn write_override(name: &str, s: &Settings) -> Result<(), String> {
+pub fn write_override(name: &str, s: &PointerConfig) -> Result<(), String> {
     let path = override_path(name);
     let tmp = path.with_file_name(format!(".{name}.toml.tmp{}", std::process::id()));
     let text = toml::to_string(&s.to_table()).map_err(|e| e.to_string())?;
@@ -104,7 +104,7 @@ pub fn remove_override(name: &str) -> Result<(), String> {
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
 }
-pub fn to_nix(s: &Settings) -> String {
+pub fn to_nix(s: &PointerConfig) -> String {
     fn val(v: &Value) -> String {
         match v {
             Value::String(s) => format!("{s:?}"),
@@ -126,13 +126,13 @@ pub fn to_nix(s: &Settings) -> String {
     out
 }
 
-pub fn describe(s: &Settings) -> String {
+pub fn describe(s: &PointerConfig) -> String {
     let mut out = String::from("  input speed   output speed   multiplier\n");
     for v in [0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0] {
         out.push_str(&format!(
             "{v:>9} {:>14.3} {:>12.3}\n",
-            s.output_speed(v),
-            s.multiplier(v)
+            s.sens * s.curve.output_speed(v),
+            s.sens * s.curve.multiplier(v)
         ));
     }
     out.push_str("  (speeds in counts/ms)\n");
@@ -161,11 +161,11 @@ pub fn describe(s: &Settings) -> String {
 mod tests {
     use super::*;
 
-    fn base() -> Settings {
+    fn base() -> PointerConfig {
         let t: Table = "mode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0"
             .parse()
             .unwrap();
-        Settings::from_table(&t).unwrap()
+        PointerConfig::from_table(&t).unwrap()
     }
 
     fn args(a: &[&str]) -> Vec<String> {

@@ -1,7 +1,29 @@
-use crate::curve::Settings;
+use crate::curve::{Curve, PointerConfig};
 
 pub const MIN_DT_MS: f64 = 0.1;
 pub const MAX_DT_MS: f64 = 100.0;
+
+/// What a frame needs of a `PointerConfig`, worked out once, so that a frame costs no sin or cos.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointerTransform {
+    /// Turns each axis and applies `sens`, `sens_x` and `sens_y`, in row order.
+    matrix: [f64; 4],
+    /// Weighs each axis in the speed the curve reads.
+    domain: (f64, f64),
+    curve: Curve,
+}
+
+impl From<&PointerConfig> for PointerTransform {
+    fn from(c: &PointerConfig) -> Self {
+        let (ax, ay) = (c.angle_x.to_radians(), c.angle_y.to_radians());
+        let (sx, sy) = (c.sens * c.sens_x, c.sens * c.sens_y);
+        PointerTransform {
+            matrix: [sx * ax.cos(), -sx * ay.sin(), sy * ax.sin(), sy * ay.cos()],
+            domain: (c.domain_x, c.domain_y),
+            curve: c.curve.clone(),
+        }
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct Accelerator {
@@ -16,7 +38,7 @@ impl Accelerator {
     pub fn reset_timing(&mut self) {
         self.last_us = None;
     }
-    pub fn frame(&mut self, s: &Settings, t_us: u64, dx: i32, dy: i32) -> (i32, i32) {
+    pub fn frame(&mut self, t: &PointerTransform, t_us: u64, dx: i32, dy: i32) -> (i32, i32) {
         if dx == 0 && dy == 0 {
             return (0, 0);
         }
@@ -26,11 +48,11 @@ impl Accelerator {
         };
         self.last_us = Some(t_us);
         let (fx, fy) = (dx as f64, dy as f64);
-        let v = (fx * s.domain_x).hypot(fy * s.domain_y) / dt;
-        let m = s.multiplier(v);
-        let [xx, xy, yx, yy] = s.turn;
-        let (ox, cx) = take((xx * fx + xy * fy) * m * s.sens_x + self.carry.0);
-        let (oy, cy) = take((yx * fx + yy * fy) * m * s.sens_y + self.carry.1);
+        let v = (fx * t.domain.0).hypot(fy * t.domain.1) / dt;
+        let m = t.curve.multiplier(v);
+        let [xx, xy, yx, yy] = t.matrix;
+        let (ox, cx) = take((xx * fx + xy * fy) * m + self.carry.0);
+        let (oy, cy) = take((yx * fx + yy * fy) * m + self.carry.1);
         self.carry = (cx, cy);
         (ox, oy)
     }
@@ -46,11 +68,15 @@ mod tests {
     use super::*;
     use toml::Table;
 
-    fn gameball() -> Settings {
+    fn transform(t: &Table) -> PointerTransform {
+        PointerTransform::from(&PointerConfig::from_table(t).unwrap())
+    }
+
+    fn gameball() -> PointerTransform {
         let t: Table = "mode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0"
             .parse()
             .unwrap();
-        Settings::from_table(&t).unwrap()
+        transform(&t)
     }
 
     #[test]
@@ -72,14 +98,14 @@ mod tests {
         let t: Table = "mode='linear'\nsens=1\naccel=0\noffset=0\nsens_x=2\nsens_y=0.5"
             .parse()
             .unwrap();
-        let s = Settings::from_table(&t).unwrap();
+        let s = transform(&t);
         let mut a = Accelerator::new();
         assert_eq!(a.frame(&s, 1_000_000, 10, 10), (20, 5));
     }
 
-    fn flat(extra: &str) -> Settings {
+    fn flat(extra: &str) -> PointerTransform {
         let t: Table = format!("mode='linear'\nsens=1\naccel=0\noffset=0\n{extra}").parse().unwrap();
-        Settings::from_table(&t).unwrap()
+        transform(&t)
     }
 
     #[test]
@@ -109,7 +135,7 @@ mod tests {
         let t: Table = "mode='linear'\nsens=1\naccel=1\noffset=1\ncap=2\ndomain_y=0.01\nangle_x=90\nangle_y=90"
             .parse()
             .unwrap();
-        let s = Settings::from_table(&t).unwrap();
+        let s = transform(&t);
         let mut a = Accelerator::new();
         a.frame(&s, 1_000_000, 1, 1);
         assert_eq!(a.frame(&s, 1_001_000, 0, 10), (-10, 0));
@@ -134,7 +160,7 @@ mod tests {
         let t: Table = "mode='linear'\nsens=1\naccel=1\noffset=1\ncap=2\ndomain_y=0.01"
             .parse()
             .unwrap();
-        let slow_y = Settings::from_table(&t).unwrap();
+        let slow_y = transform(&t);
         let mut a = Accelerator::new();
         a.frame(&slow_y, 1_000_000, 1, 1);
         assert_eq!(a.frame(&slow_y, 1_001_000, 0, 10), (0, 10));
@@ -192,7 +218,8 @@ mod tests {
             "mode='lut'\nsens=1\nstep=5e-324\npoints=[0,1]",
         ] {
             let t: Table = src.parse().unwrap();
-            if let Ok(s) = Settings::from_table(&t) {
+            if let Ok(c) = PointerConfig::from_table(&t) {
+                let s = PointerTransform::from(&c);
                 let mut a = Accelerator::new();
                 a.frame(&s, 1_000_000, 1, 0);
                 a.frame(&s, 1_001_000, 100, 0);
@@ -205,7 +232,7 @@ mod tests {
             "mode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\nangle_x=20\nangle_y=-25",
             "mode='lut'\nsens=1e6\nstep=1e-6\npoints=[0,1e6]\nsens_x=1e6\nsens_y=1e6\ndomain_x=1e6\ndomain_y=1e6",
         ] {
-            let s = Settings::from_table(&src.parse().unwrap()).unwrap();
+            let s = transform(&src.parse().unwrap());
             let mut a = Accelerator::new();
             a.frame(&s, 1_000_000, 1, 0);
             a.frame(&s, 1_000_000, i32::MAX, i32::MIN);
