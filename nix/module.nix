@@ -256,8 +256,8 @@ in
   config = lib.mkIf cfg.enable {
     assertions =
       lib.mapAttrsToList (name: _: {
-        assertion = builtins.match "[A-Za-z0-9_-]+" name != null;
-        message = "services.agogica.devices.${name}: the name may only have letters, digits, - and _.";
+        assertion = builtins.match "[A-Za-z0-9_][A-Za-z0-9_-]*" name != null;
+        message = "services.agogica.devices.${name}: the name may only have letters, digits, - and _, and may not start with -.";
       }) cfg.devices
       ++ [
         {

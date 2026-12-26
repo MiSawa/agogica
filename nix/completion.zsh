@@ -4,7 +4,7 @@
 # `value<TAB>help` lines, which are only read here.
 local line
 local -a values descriptions
-for line in ${(f)"$("$words[1]" --bpaf-complete-rev=1 "${(@)words[2,CURRENT]}" 2>/dev/null)"}; do
+for line in ${(f)"$(@agogica@ --bpaf-complete-rev=1 "${(@)words[2,CURRENT-1]}" "$PREFIX" 2>/dev/null)"}; do
     [[ -n ${line%%$'\t'*} ]] || continue
     values+=("${line%%$'\t'*}")
     descriptions+=("${line/$'\t'/  -- }")

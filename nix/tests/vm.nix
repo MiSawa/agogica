@@ -7,6 +7,7 @@
 let
   py = python3.withPackages (ps: [ ps.evdev ]);
   tools = ./tools.py;
+  completeLine = ./complete-line.zsh;
   gameball = {
     mode = "linear";
     sens = 0.12;
@@ -39,6 +40,7 @@ testers.runNixOSTest {
       };
       boot.kernelModules = [ "uhid" ];
       environment.systemPackages = [ py ];
+      programs.zsh.enable = true;
       users.users.alice = {
         isNormalUser = true;
         extraGroups = [ "wheel" ];
@@ -174,6 +176,21 @@ testers.runNixOSTest {
         machine.succeed("echo 'sens = ' > /run/agogica/test.toml; sleep 0.5")
         r = collect("move 50 0")
         assert r["out"]["frames"] == [[100, 0]], ("an invalid override file keeps the settings", r)
+
+    with subtest("zsh completes subcommands and device names, also inside a word"):
+        # | is the cursor; the file named first on the line must not be run.
+        machine.succeed("mkdir /tmp/other", "printf '#!/bin/sh\\ntouch /tmp/ran\\n' > /tmp/other/agogica", "chmod +x /tmp/other/agogica")
+        for typed, line in [
+            ("agogica sh|", "agogica show "),
+            ("agogica sh|w", "agogica show"),
+            ("agogica show te|", "agogica show test "),
+            ("agogica reset def|", "agogica reset default "),
+            ("/tmp/other/agogica sh|", "/tmp/other/agogica show "),
+        ]:
+            got = machine.succeed(f"zsh -f ${completeLine} '{typed}'").removesuffix("\n")
+            print(repr(typed), repr(got))
+            assert got.rstrip() == line.rstrip(), (typed, got)
+        machine.fail("test -e /tmp/ran")
 
     with subtest("agogica reset restores the base curve"):
         machine.succeed("su alice -s /bin/sh -c 'agogica reset test'")

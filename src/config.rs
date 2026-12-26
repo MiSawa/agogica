@@ -16,6 +16,7 @@ pub enum Source {
 
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
+        && !name.starts_with('-')
         && name.len() <= 64
         && name
             .chars()
@@ -274,7 +275,7 @@ mod tests {
     #[test]
     fn names_are_restricted() {
         assert!(valid_name("mx-ergo") && valid_name("test_1"));
-        for bad in ["", "../x", "a/b", "a b", ".x", "a@b"] {
+        for bad in ["", "../x", "a/b", "a b", ".x", "a@b", "-d"] {
             assert!(!valid_name(bad), "{bad}");
         }
     }

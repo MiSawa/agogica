@@ -155,17 +155,18 @@ mod tests {
 
     #[test]
     fn missing_and_extra_arguments_are_errors() {
-        for bad in [
-            &[][..],
-            &["run", "mx-ergo"],
-            &["try", "mx-ergo"],
-            &["reset"],
-            &["show"],
-            &["check"],
-            &["reset", "mx-ergo", "extra"],
-            &["check", "a.toml", "extra"],
+        for (bad, named) in [
+            (&[][..], "COMMAND"),
+            (&["run", "mx-ergo"], "DEVNODE"),
+            (&["try", "mx-ergo"], "pointer.key=value"),
+            (&["reset"], "NAME"),
+            (&["show"], "NAME"),
+            (&["check"], "FILE"),
+            (&["reset", "mx-ergo", "extra"], "extra"),
+            (&["check", "a.toml", "extra"], "extra"),
         ] {
-            error(bad);
+            let message = error(bad);
+            assert!(message.contains(named), "{bad:?}: {message}");
         }
     }
 
