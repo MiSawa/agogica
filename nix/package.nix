@@ -1,6 +1,7 @@
 {
   lib,
   rustPlatform,
+  installShellFiles,
 }:
 
 rustPlatform.buildRustPackage {
@@ -15,6 +16,10 @@ rustPlatform.buildRustPackage {
     ];
   };
   cargoLock.lockFile = ../Cargo.lock;
+  nativeBuildInputs = [ installShellFiles ];
+  postInstall = ''
+    installShellCompletion --cmd agogica --zsh ${./completion.zsh}
+  '';
   meta = {
     description = "Per-device pointer acceleration curve for evdev relative pointers";
     mainProgram = "agogica";

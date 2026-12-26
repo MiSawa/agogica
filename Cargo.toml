@@ -5,6 +5,7 @@ edition = "2024"
 description = "Per-device pointer acceleration curve for evdev relative pointers"
 
 [dependencies]
+bpaf = { version = "0.9.29", features = ["autocomplete"] }
 evdev = "0.13"
 libc = "0.2"
 toml = "0.8"

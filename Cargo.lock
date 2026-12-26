@@ -6,6 +6,7 @@ version = 4
 name = "agogica"
 version = "0.1.0"
 dependencies = [
+ "bpaf",
  "evdev",
  "libc",
  "toml",
@@ -28,6 +29,12 @@ dependencies = [
  "tap",
  "wyz",
 ]
+
+[[package]]
+name = "bpaf"
+version = "0.9.29"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6ec87bdee42abd2534b8afb7b92086347dfff18e9c87751a7d25b062b33e87b4"
 
 [[package]]
 name = "cfg-if"
