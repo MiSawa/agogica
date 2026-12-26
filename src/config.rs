@@ -208,6 +208,13 @@ mod tests {
     }
 
     #[test]
+    fn the_table_includes_sens() {
+        // 0.12 * (9.1 + 0.6 * 7.5^2 + 10 * (50 - 9.1)), past the knee at 9.1
+        let row = describe(&base()).lines().find(|l| l.trim_start().starts_with("50 ")).unwrap().to_string();
+        assert_eq!(row.split_whitespace().collect::<Vec<_>>(), ["50", "54.222", "1.084"]);
+    }
+
+    #[test]
     fn names_are_restricted() {
         assert!(valid_name("mx-ergo") && valid_name("test_1"));
         for bad in ["", "../x", "a/b", "a b", ".x", "a@b"] {
