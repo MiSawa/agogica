@@ -1,5 +1,5 @@
 [package]
-name = "rubato"
+name = "agogica"
 version = "0.1.0"
 edition = "2021"
 description = "Per-device pointer acceleration curve for evdev relative pointers"

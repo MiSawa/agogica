@@ -5,8 +5,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use toml::{Table, Value};
 
-pub const BASE_DIR: &str = "/etc/rubato";
-pub const RUN_DIR: &str = "/run/rubato";
+pub const BASE_DIR: &str = "/etc/agogica";
+pub const RUN_DIR: &str = "/run/agogica";
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Source {

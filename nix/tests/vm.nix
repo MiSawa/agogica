@@ -1,7 +1,7 @@
 {
   testers,
   python3,
-  rubato,
+  agogica,
 }:
 
 let
@@ -16,15 +16,15 @@ let
   };
 in
 testers.runNixOSTest {
-  name = "rubato";
+  name = "agogica";
 
   nodes.machine =
     { pkgs, ... }:
     {
       imports = [ ../module.nix ];
-      services.rubato = {
+      services.agogica = {
         enable = true;
-        package = rubato;
+        package = agogica;
         overrideGroup = "wheel";
         devices.test = {
           vendor = "1234";
@@ -54,13 +54,13 @@ testers.runNixOSTest {
     FIFO = "/tmp/fake.fifo"
 
 
-    def collect(*cmds, secs=1.0, fifo=FIFO, phys="rubato-test-mouse", virt="rubato test"):
+    def collect(*cmds, secs=1.0, fifo=FIFO, phys="agogica-test-mouse", virt="agogica test"):
         out = machine.succeed(f"{TOOLS} collect {fifo} {phys} '{virt}' {secs} " + " ".join(f"'{c}'" for c in cmds))
         return json.loads(out.strip().splitlines()[-1])
 
 
     def instance():
-        out = machine.succeed("systemctl list-units --plain --no-legend --all 'rubato-test@*.service'")
+        out = machine.succeed("systemctl list-units --plain --no-legend --all 'agogica-test@*.service'")
         return out.split()[0] if out.strip() else None
 
 
@@ -69,12 +69,12 @@ testers.runNixOSTest {
 
 
     machine.wait_for_unit("multi-user.target")
-    machine.succeed("test -d /run/rubato", "stat -c %a:%G /run/rubato | grep -x 775:wheel")
+    machine.succeed("test -d /run/agogica", "stat -c %a:%G /run/agogica | grep -x 775:wheel")
     machine.succeed(f"mkfifo {FIFO}")
-    machine.succeed(f"systemd-run --unit=fake-mouse {TOOLS} fake {FIFO} rubato-test-mouse 1234 5678")
+    machine.succeed(f"systemd-run --unit=fake-mouse {TOOLS} fake {FIFO} agogica-test-mouse 1234 5678")
 
     with subtest("udev starts an instance for the fake mouse, as a sandboxed non-root user"):
-        machine.wait_until_succeeds("systemctl is-active 'rubato-test@event*.service'")
+        machine.wait_until_succeeds("systemctl is-active 'agogica-test@event*.service'")
         unit = instance()
         pid = machine.succeed(f"systemctl show -p MainPID --value {unit}").strip()
         user = machine.succeed(f"ps -o user= -p {pid}").strip()
@@ -107,89 +107,89 @@ testers.runNixOSTest {
 
     with subtest("the default curve leaves an absolute pointer alone"):
         tablet = node("QEMU QEMU USB Tablet")
-        machine.wait_until_fails(f"systemctl is-active rubato-default@{tablet}.service", timeout=timedelta(seconds=10))
+        machine.wait_until_fails(f"systemctl is-active agogica-default@{tablet}.service", timeout=timedelta(seconds=10))
         machine.succeed(f"{TOOLS} grab 'QEMU QEMU USB Tablet'")
 
     with subtest("a pointer no entry matches gets the default curve"):
         machine.succeed(f"mkfifo {FIFO}.2")
         machine.succeed(f"systemd-run --unit=fake-mouse2 {TOOLS} fake {FIFO}.2 other-mouse beef 0001")
         mouse2 = node("other-mouse")
-        machine.wait_until_succeeds(f"systemctl is-active rubato-default@{mouse2}.service")
+        machine.wait_until_succeeds(f"systemctl is-active agogica-default@{mouse2}.service")
         machine.succeed("sleep 1")
-        r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="rubato default")
+        r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="agogica default")
         print("default", r)
         assert r["out"]["frames"] == [[50, 0]], r
         assert r["phys"]["events"] == 0, r
-        machine.succeed("rubato show default | grep -i base")
-        machine.succeed("su alice -s /bin/sh -c 'rubato try default sens=1'")
+        machine.succeed("agogica show default | grep -i base")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try default sens=1'")
         machine.succeed("sleep 0.5")
-        r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="rubato default")
+        r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="agogica default")
         assert r["out"]["frames"] == [[100, 0]], r
-        machine.succeed("su alice -s /bin/sh -c 'rubato reset default'")
+        machine.succeed("su alice -s /bin/sh -c 'agogica reset default'")
         machine.succeed("sleep 0.5")
-        r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="rubato default")
+        r = collect("move 100 0", fifo=f"{FIFO}.2", phys="other-mouse", virt="agogica default")
         assert r["out"]["frames"] == [[50, 0]], r
 
     with subtest("a clone keeps its device's bus, vendor and product ids"):
         ids = machine.succeed("cd /sys/class/input && for d in input*; do echo $(cat $d/name):$(cat $d/id/bustype $d/id/vendor $d/id/product); done")
         print(ids)
         lines = ids.splitlines()
-        assert "rubato test:0003 1234 5678" in lines, ids
-        assert "rubato default:0003 beef 0001" in lines, ids
+        assert "agogica test:0003 1234 5678" in lines, ids
+        assert "agogica default:0003 beef 0001" in lines, ids
 
     with subtest("an unserved mouse shows the reader works"):
-        machine.succeed("systemctl stop 'rubato-default@event*.service'")
+        machine.succeed("systemctl stop 'agogica-default@event*.service'")
         machine.succeed("sleep 1")
         r = collect("move 5 5", fifo=f"{FIFO}.2", phys="other-mouse", virt="other-mouse")
         print("control", r["phys"])
         assert r["phys"]["frames"] == [[5, 5]], r
-        machine.succeed("systemctl list-units --plain --no-legend 'rubato-*@*' | grep -c . | grep -x 1")
+        machine.succeed("systemctl list-units --plain --no-legend 'agogica-*@*' | grep -c . | grep -x 1")
         machine.succeed(f"echo destroy > {FIFO}.2")
 
-    with subtest("rubato try as a member of the override group changes the output"):
-        status, out = machine.execute("su bob -s /bin/sh -c 'rubato try test sens=9' 2>&1")
+    with subtest("agogica try as a member of the override group changes the output"):
+        status, out = machine.execute("su bob -s /bin/sh -c 'agogica try test sens=9' 2>&1")
         print("bob:", out)
         assert status != 0 and "Permission denied" in out, (status, out)
-        machine.succeed("su alice -s /bin/sh -c 'rubato try test sens=0.5 && rubato show test' | tee /dev/stderr | grep -i override")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try test sens=0.5 && agogica show test' | tee /dev/stderr | grep -i override")
         machine.succeed("sleep 0.5")
         r = collect("move 100 0")
         print("try sens=0.5", r["out"]["frames"])
         assert r["out"]["frames"] == [[50, 0]], r
-        machine.succeed("su alice -s /bin/sh -c 'rubato try test mode=lut step=1 points=[0,2,4] sens=1'")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try test mode=lut step=1 points=[0,2,4] sens=1'")
         machine.succeed("sleep 0.5")
         r = collect("move 50 0")
         print("try lut", r["out"]["frames"])
         assert r["out"]["frames"] == [[100, 0]], r
-        machine.succeed("su alice -s /bin/sh -c 'rubato try test angle_x=90 angle_y=90'")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try test angle_x=90 angle_y=90'")
         machine.succeed("sleep 0.5")
         r = collect("move 50 0")
         print("try angle", r["out"]["frames"])
         assert r["out"]["frames"] == [[0, 100]], r
-        machine.succeed("su alice -s /bin/sh -c 'rubato try test angle_x=0 angle_y=0'")
+        machine.succeed("su alice -s /bin/sh -c 'agogica try test angle_x=0 angle_y=0'")
         machine.succeed("sleep 0.5")
-        status, out = machine.execute("su alice -s /bin/sh -c 'rubato try test sens=nan' 2>&1")
+        status, out = machine.execute("su alice -s /bin/sh -c 'agogica try test sens=nan' 2>&1")
         assert status != 0, out
         r = collect("move 50 0")
         assert r["out"]["frames"] == [[100, 0]], ("an invalid try must not change anything", r)
-        machine.succeed("echo 'sens = ' > /run/rubato/test.toml; sleep 0.5")
+        machine.succeed("echo 'sens = ' > /run/agogica/test.toml; sleep 0.5")
         r = collect("move 50 0")
         assert r["out"]["frames"] == [[100, 0]], ("an invalid override file keeps the settings", r)
 
-    with subtest("rubato reset restores the base curve"):
-        machine.succeed("su alice -s /bin/sh -c 'rubato reset test'")
-        machine.fail("test -e /run/rubato/test.toml")
+    with subtest("agogica reset restores the base curve"):
+        machine.succeed("su alice -s /bin/sh -c 'agogica reset test'")
+        machine.fail("test -e /run/agogica/test.toml")
         machine.succeed("sleep 0.5")
         r = collect("move 100 0")
         print("reset", r["out"]["frames"])
         assert r["out"]["frames"] == [[12, 0]], r
-        machine.succeed("rubato show test | grep -i base")
+        machine.succeed("agogica show test | grep -i base")
 
-    with subtest("rubato-attach starts instances for devices that are already there"):
+    with subtest("agogica-attach starts instances for devices that are already there"):
         unit = instance().split()[0]
         machine.succeed(f"systemctl stop {unit}")
-        machine.fail("systemctl is-active 'rubato-test@event*.service'")
-        machine.succeed("systemctl restart rubato-attach")
-        machine.wait_until_succeeds("systemctl is-active 'rubato-test@event*.service'")
+        machine.fail("systemctl is-active 'agogica-test@event*.service'")
+        machine.succeed("systemctl restart agogica-attach")
+        machine.wait_until_succeeds("systemctl is-active 'agogica-test@event*.service'")
         machine.succeed("sleep 1")
         r = collect("move 100 0")
         assert r["out"]["frames"] == [[12, 0]], r
@@ -203,7 +203,7 @@ testers.runNixOSTest {
         acl = machine.succeed("getfacl -p /dev/uinput")
         print(acl)
         assert "group::---" in acl.splitlines(), acl
-        machine.succeed("systemctl restart rubato-attach")
+        machine.succeed("systemctl restart agogica-attach")
         machine.succeed("sleep 2")
         journal = machine.succeed(f"journalctl -u {unit} --no-pager")
         print(journal)
@@ -212,15 +212,15 @@ testers.runNixOSTest {
         r = collect("move 100 0")
         assert r["out"]["frames"] == [[12, 0]], r
 
-    with subtest("rubato-attach hands a mouse from the default instance to its named one"):
-        mouse = node("rubato-test-mouse")
-        machine.succeed(f"systemctl stop rubato-test@{mouse}.service")
-        machine.succeed(f"systemctl start rubato-default@{mouse}.service", "sleep 1")
-        machine.succeed(f"systemctl is-active rubato-default@{mouse}.service")
-        machine.succeed("systemctl restart rubato-attach", "sleep 3")
-        print(machine.succeed(f"journalctl -u rubato-default@{mouse} -u rubato-test@{mouse} --no-pager | tail -n 20"))
-        machine.fail(f"systemctl is-active rubato-default@{mouse}.service")
-        machine.succeed(f"systemctl is-active rubato-test@{mouse}.service")
+    with subtest("agogica-attach hands a mouse from the default instance to its named one"):
+        mouse = node("agogica-test-mouse")
+        machine.succeed(f"systemctl stop agogica-test@{mouse}.service")
+        machine.succeed(f"systemctl start agogica-default@{mouse}.service", "sleep 1")
+        machine.succeed(f"systemctl is-active agogica-default@{mouse}.service")
+        machine.succeed("systemctl restart agogica-attach", "sleep 3")
+        print(machine.succeed(f"journalctl -u agogica-default@{mouse} -u agogica-test@{mouse} --no-pager | tail -n 20"))
+        machine.fail(f"systemctl is-active agogica-default@{mouse}.service")
+        machine.succeed(f"systemctl is-active agogica-test@{mouse}.service")
         r = collect("move 100 0")
         assert r["out"]["frames"] == [[12, 0]], r
 
@@ -228,7 +228,7 @@ testers.runNixOSTest {
         unit = instance()
 
         def keys():
-            return json.loads(machine.succeed(f"{TOOLS} keys 'rubato test'").strip())
+            return json.loads(machine.succeed(f"{TOOLS} keys 'agogica test'").strip())
 
         def send(*cmds):
             for c in cmds:
@@ -247,8 +247,8 @@ testers.runNixOSTest {
     with subtest("destroying the device stops the instance"):
         unit = instance()
         machine.succeed(f"echo destroy > {FIFO}")
-        machine.wait_until_fails("systemctl is-active 'rubato-test@event*.service'")
-        machine.wait_until_succeeds("! grep -rl 'rubato test' /sys/class/input/*/name")
-        print(machine.succeed("journalctl -u 'rubato-test@*' --no-pager"))
+        machine.wait_until_fails("systemctl is-active 'agogica-test@event*.service'")
+        machine.wait_until_succeeds("! grep -rl 'agogica test' /sys/class/input/*/name")
+        print(machine.succeed("journalctl -u 'agogica-test@*' --no-pager"))
   '';
 }

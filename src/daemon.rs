@@ -105,7 +105,7 @@ pub fn run(name: &str, devnode: &str) -> Result<(), String> {
     set_monotonic_clock(fd).map_err(|e| format!("EVIOCSCLOCKID: {e}"))?;
     set_nonblocking(fd).map_err(|e| format!("O_NONBLOCK: {e}"))?;
 
-    let vname = format!("rubato {name}");
+    let vname = format!("agogica {name}");
     let mut b = VirtualDevice::builder()
         .map_err(|e| format!("/dev/uinput: {e}"))?
         .name(&vname)
@@ -125,7 +125,7 @@ pub fn run(name: &str, devnode: &str) -> Result<(), String> {
     let mut vd = b.build().map_err(|e| format!("uinput create: {e}"))?;
 
     dev.grab().map_err(|e| format!("grab {path}: {e}"))?;
-    eprintln!("grabbed {path}, serving as \"rubato {name}\" ({source:?} settings)");
+    eprintln!("grabbed {path}, serving as \"agogica {name}\" ({source:?} settings)");
 
     let inotify = watch_run_dir();
     let mut acc = Accelerator::new();

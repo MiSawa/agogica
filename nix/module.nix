@@ -5,7 +5,7 @@
   ...
 }:
 let
-  cfg = config.services.rubato;
+  cfg = config.services.agogica;
   tomlFormat = pkgs.formats.toml { };
   hex4 = lib.types.strMatching "[0-9a-fA-F]{4}";
 
@@ -101,30 +101,30 @@ let
   settingsFile =
     name: dev:
     let
-      generated = tomlFormat.generate "rubato-${name}.toml" (
+      generated = tomlFormat.generate "agogica-${name}.toml" (
         lib.filterAttrs (_: v: v != null) dev.settings
       );
     in
-    pkgs.runCommand "rubato-${name}.toml" { nativeBuildInputs = [ cfg.package ]; } ''
-      rubato check ${generated}
+    pkgs.runCommand "agogica-${name}.toml" { nativeBuildInputs = [ cfg.package ]; } ''
+      agogica check ${generated}
       cp ${generated} $out
     '';
 
   rule = name: dev: ''
-    ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", SUBSYSTEMS=="input", ATTRS{id/vendor}=="${lib.toLower dev.vendor}", ATTRS{id/product}=="${lib.toLower dev.product}", ENV{RUBATO_NAME}="${name}"
+    ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", SUBSYSTEMS=="input", ATTRS{id/vendor}=="${lib.toLower dev.vendor}", ATTRS{id/product}=="${lib.toLower dev.product}", ENV{AGOGICA_NAME}="${name}"
   '';
   pointer = ''ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*"'';
   rules =
     # change events keep the properties of the earlier event, so clear the name first.
     ''
-      ${pointer}, ENV{RUBATO_NAME}=""
+      ${pointer}, ENV{AGOGICA_NAME}=""
     ''
     + lib.concatStrings (lib.mapAttrsToList rule cfg.devices)
     + lib.optionalString (cfg.default != null) ''
-      ${pointer}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{RUBATO_NAME}=="", ENV{RUBATO_NAME}="default"
+      ${pointer}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default"
     ''
     + ''
-      ${pointer}, ENV{RUBATO_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="rubato-$env{RUBATO_NAME}@%k.service"
+      ${pointer}, ENV{AGOGICA_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-$env{AGOGICA_NAME}@%k.service"
     '';
   instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { default.settings = cfg.default; };
 
@@ -135,7 +135,7 @@ let
       "dev-input-%i.device"
       "systemd-tmpfiles-setup.service"
     ];
-    restartTriggers = [ config.environment.etc."rubato/${name}.toml".source ];
+    restartTriggers = [ config.environment.etc."agogica/${name}.toml".source ];
     serviceConfig = {
       # A uaccess tag on uinput (Steam's rule) has logind add a user ACL entry while the
       # node is 0600, and chmod on a file with an ACL changes only the mask, so group::
@@ -188,20 +188,20 @@ let
   };
 in
 {
-  options.services.rubato = {
-    enable = lib.mkEnableOption "per-device pointer acceleration curves (rubato)";
+  options.services.agogica = {
+    enable = lib.mkEnableOption "per-device pointer acceleration curves (agogica)";
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ./package.nix { };
       defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { }";
-      description = "The rubato package.";
+      description = "The agogica package.";
     };
     overrideGroup = lib.mkOption {
       type = lib.types.str;
       default = "wheel";
       description = ''
-        Members of this group may run `rubato try` and `rubato reset`, which write
-        /run/rubato without a rebuild.
+        Members of this group may run `agogica try` and `agogica reset`, which write
+        /run/agogica without a rebuild.
       '';
     };
     default = lib.mkOption {
@@ -209,7 +209,7 @@ in
       default = null;
       description = ''
         The curve for every relative pointer that no entry of `devices` matches, except
-        pointing sticks and nodes that also carry keys. The virtual device is called "rubato default" and keeps the mouse's
+        pointing sticks and nodes that also carry keys. The virtual device is called "agogica default" and keeps the mouse's
         bus, vendor and product ids, so desktop settings keyed by id cannot name it ahead of
         time and may add their own acceleration; give such a mouse a `devices` entry instead.
         Unset leaves those pointers alone.
@@ -217,7 +217,7 @@ in
     };
     devices = lib.mkOption {
       default = { };
-      description = "Pointers to give a curve, by name. The virtual device is called \"rubato <name>\".";
+      description = "Pointers to give a curve, by name. The virtual device is called \"agogica <name>\".";
       type = lib.types.attrsOf (
         lib.types.submodule (
           { name, ... }:
@@ -236,8 +236,8 @@ in
               settings = lib.mkOption {
                 type = settingsType;
                 # Left out, a submodule option would take its empty value, which has no curve.
-                default = throw "services.rubato.devices.${name}.settings: not set";
-                description = "The base curve. See `rubato show <name>` for a value to paste here.";
+                default = throw "services.agogica.devices.${name}.settings: not set";
+                description = "The base curve. See `agogica show <name>` for a value to paste here.";
               };
             };
           }
@@ -250,12 +250,12 @@ in
     assertions =
       lib.mapAttrsToList (name: _: {
         assertion = builtins.match "[A-Za-z0-9_-]+" name != null;
-        message = "services.rubato.devices.${name}: the name may only have letters, digits, - and _.";
+        message = "services.agogica.devices.${name}: the name may only have letters, digits, - and _.";
       }) cfg.devices
       ++ [
         {
           assertion = !(cfg.devices ? default);
-          message = "services.rubato.devices.default: the name is reserved, use services.rubato.default.";
+          message = "services.agogica.devices.default: the name is reserved, use services.agogica.default.";
         }
       ];
 
@@ -263,22 +263,22 @@ in
     environment.systemPackages = [ cfg.package ];
 
     environment.etc = lib.mapAttrs' (
-      name: dev: lib.nameValuePair "rubato/${name}.toml" { source = settingsFile name dev; }
+      name: dev: lib.nameValuePair "agogica/${name}.toml" { source = settingsFile name dev; }
     ) instances;
 
-    systemd.tmpfiles.rules = [ "d /run/rubato 0775 root ${cfg.overrideGroup} -" ];
+    systemd.tmpfiles.rules = [ "d /run/agogica 0775 root ${cfg.overrideGroup} -" ];
 
     # 99-local runs after 60-input-id.rules, which sets ID_INPUT_MOUSE.
     services.udev.extraRules = rules;
 
     systemd.services =
-      lib.mapAttrs' (name: dev: lib.nameValuePair "rubato-${name}@" (service name dev)) instances
+      lib.mapAttrs' (name: dev: lib.nameValuePair "agogica-${name}@" (service name dev)) instances
       // {
         # udev acts on SYSTEMD_WANTS when a device appears, so a device that is already
         # plugged in when a device entry is added would not get an instance. Replay the
         # rules and start what they name.
-        rubato-attach = lib.mkIf (instances != { }) {
-          description = "Start rubato for pointers that are already present";
+        agogica-attach = lib.mkIf (instances != { }) {
+          description = "Start agogica for pointers that are already present";
           wantedBy = [ "multi-user.target" ];
           after = [
             "systemd-udevd.service"
@@ -288,7 +288,7 @@ in
           restartTriggers = [
             rules
           ]
-          ++ lib.mapAttrsToList (name: _: config.systemd.units."rubato-${name}@.service".unit) instances;
+          ++ lib.mapAttrsToList (name: _: config.systemd.units."agogica-${name}@.service".unit) instances;
           path = [ config.systemd.package ];
           serviceConfig = {
             Type = "oneshot";
@@ -301,7 +301,7 @@ in
               wants=$(udevadm info --query=property --property=SYSTEMD_WANTS --value "$node") || continue
               # An instance the node no longer names (a mouse moved to another entry) still
               # holds the grab, so the one it names now could not start.
-              for unit in $(systemctl list-units --plain --no-legend --state=active,activating "rubato-*@''${node##*/}.service" | cut -d' ' -f1); do
+              for unit in $(systemctl list-units --plain --no-legend --state=active,activating "agogica-*@''${node##*/}.service" | cut -d' ' -f1); do
                 case " $wants " in
                   *" $unit "*) ;;
                   *) systemctl stop "$unit" || true ;;
@@ -309,7 +309,7 @@ in
               done
               for unit in $wants; do
                 case $unit in
-                  rubato-*@event*.service) systemctl start --no-block "$unit" ;;
+                  agogica-*@event*.service) systemctl start --no-block "$unit" ;;
                 esac
               done
             done

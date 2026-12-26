@@ -4,7 +4,7 @@
 }:
 
 rustPlatform.buildRustPackage {
-  pname = "rubato";
+  pname = "agogica";
   version = "0.1.0";
   src = lib.fileset.toSource {
     root = ../.;
@@ -17,7 +17,7 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../Cargo.lock;
   meta = {
     description = "Per-device pointer acceleration curve for evdev relative pointers";
-    mainProgram = "rubato";
+    mainProgram = "agogica";
     platforms = lib.platforms.linux;
   };
 }

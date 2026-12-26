@@ -6,14 +6,14 @@ mod daemon;
 use std::process::ExitCode;
 
 const USAGE: &str = "usage:
-  rubato run <name> <devnode>       serve one device (started by udev)
-  rubato try <name> key=value...    change the settings until `reset` or reboot
-  rubato reset <name>               drop the override
-  rubato show <name>                effective settings, curve table and a Nix attrset
-  rubato check <file>               validate a settings file";
+  agogica run <name> <devnode>       serve one device (started by udev)
+  agogica try <name> key=value...    change the settings until `reset` or reboot
+  agogica reset <name>               drop the override
+  agogica show <name>                effective settings, curve table and a Nix attrset
+  agogica check <file>               validate a settings file";
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("rubato: {msg}");
+    eprintln!("agogica: {msg}");
     ExitCode::from(1)
 }
 
@@ -58,7 +58,7 @@ fn real_main(args: Vec<String>) -> Result<(), String> {
             };
             println!("{name}: {src:?} settings from {}\n", file.display());
             print!("{}", config::describe(&s));
-            println!("\nservices.rubato.devices.{name}.settings = {}", config::to_nix(&s));
+            println!("\nservices.agogica.devices.{name}.settings = {}", config::to_nix(&s));
             Ok(())
         }
         "check" => {
