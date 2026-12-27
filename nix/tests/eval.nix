@@ -48,12 +48,20 @@ let
     options = { inherit ((nixos ../nixos/module.nix).options.services) agogica; };
   };
 in
-assert lib.assertMsg (evaluates "x" { devices.x = device "0001" "0002"; }) "a device with pointer does not evaluate";
-assert lib.assertMsg (!evaluates "x" {
-  devices.x = removeAttrs (device "0001" "0002") [ "pointer" ];
-}) "a device without pointer evaluates";
-assert lib.assertMsg (evaluates "default" { default = { inherit pointer; }; }) "a default with pointer does not evaluate";
-assert lib.assertMsg (!evaluates "default" { default = { }; }) "a default without pointer evaluates";
+assert lib.assertMsg (evaluates "x" {
+  devices.x = device "0001" "0002";
+}) "a device with pointer does not evaluate";
+assert lib.assertMsg (
+  !evaluates "x" {
+    devices.x = removeAttrs (device "0001" "0002") [ "pointer" ];
+  }
+) "a device without pointer evaluates";
+assert lib.assertMsg (evaluates "default" {
+  default = { inherit pointer; };
+}) "a default with pointer does not evaluate";
+assert lib.assertMsg (
+  !evaluates "default" { default = { }; }
+) "a default without pointer evaluates";
 assert lib.assertMsg (
   refusals {
     devices = {

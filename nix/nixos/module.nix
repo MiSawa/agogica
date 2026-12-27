@@ -195,9 +195,7 @@ in
       '';
     };
     default = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.submodule { options.pointer = pointerOption "default"; }
-      );
+      type = lib.types.nullOr (lib.types.submodule { options.pointer = pointerOption "default"; });
       default = null;
       description = ''
         The settings for every relative pointer that no entry of `devices` matches, except
@@ -241,14 +239,17 @@ in
         message = "services.agogica.devices.${name}: the name may only have letters, digits, - and _, may not start with -, and may not be longer than 64 characters.";
       }) cfg.devices
       # Each entry gets a udev rule, and the last rule that matches names the device.
-      ++ lib.mapAttrsToList (id: names: {
-        assertion = lib.length names == 1;
-        message = "services.agogica.devices: ${lib.concatStringsSep " and " names} have the same vendor and product, ${id}.";
-      }) (
-        lib.groupBy (name: with cfg.devices.${name}; lib.toLower "${vendor}:${product}") (
-          lib.attrNames cfg.devices
-        )
-      )
+      ++
+        lib.mapAttrsToList
+          (id: names: {
+            assertion = lib.length names == 1;
+            message = "services.agogica.devices: ${lib.concatStringsSep " and " names} have the same vendor and product, ${id}.";
+          })
+          (
+            lib.groupBy (name: with cfg.devices.${name}; lib.toLower "${vendor}:${product}") (
+              lib.attrNames cfg.devices
+            )
+          )
       ++ [
         {
           assertion = !(cfg.devices ? default);
