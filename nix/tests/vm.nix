@@ -219,7 +219,6 @@ testers.runNixOSTest {
         assert r["out"]["frames"] == [[50, 0]] and r["phys"]["frames"] == [], r
 
     with subtest("a held button of a snap mode scrolls on its axis only while the motion is mostly along it"):
-        # written without being run, 2026-12-27; remove this line once it has passed
         # 30 counts down are two notches, and the 3 sideways would be 24 units.
         r = collect("btn 4", "move 3 30", "btn 0", fifo=f"{FIFO}.2", phys=OTHER, virt="agogica default")
         assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
@@ -243,7 +242,6 @@ testers.runNixOSTest {
         assert moved("move 100 100") == [[50, 100]], "a try that is refused must change nothing"
 
     with subtest("agogica show and list tell the temporary changes"):
-        # written without being run, 2026-12-27; remove this line once it has passed
         shown = machine.succeed("agogica show test")
         assert shown.startswith("test: 2 temporary changes"), shown
         assert [l.split() for l in shown.splitlines() if l.startswith("*")] == [

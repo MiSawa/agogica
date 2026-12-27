@@ -146,7 +146,6 @@ pub fn curve(s: &PointerConfig, speeds: &[f64]) -> String {
 
 #[cfg(test)]
 mod tests {
-    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
 
     fn settings(pointer: &str) -> DeviceConfig {

@@ -266,7 +266,6 @@ impl Scroll {
 
 #[cfg(test)]
 mod tests {
-    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
 
     const X: RelativeAxisCode = RelativeAxisCode::REL_HWHEEL;
