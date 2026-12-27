@@ -2,6 +2,8 @@ mod accel;
 mod config;
 mod curve;
 mod daemon;
+mod keys;
+mod scroll;
 mod show;
 
 use bpaf::{OptionParser, Parser, construct, long, positional, pure};
@@ -64,7 +66,7 @@ fn candidates(all: impl IntoIterator<Item = String>, prefix: &str) -> Candidates
 
 /// Each settings key as `try` and `reset` take it, with `end` after it.
 fn key_candidates(prefix: &str, end: &str) -> Candidates {
-    let keys = config::KEYS.iter().map(|key| format!("pointer.{key}{end}"));
+    let keys = config::KEYS.iter().map(|key| format!("{key}{end}"));
     candidates(keys, prefix)
 }
 
@@ -121,18 +123,18 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
         .command("curve");
 
     let name = device(dir);
-    let assignments = positional::<String>("pointer.KEY=VALUE")
-        .help("a settings key and its new value, as in pointer.sens=0.5")
+    let assignments = positional::<String>("KEY=VALUE")
+        .help("a key of pointer or scroll and its new value, as in pointer.sens=0.5")
         .complete(|prefix| key_candidates(prefix, "="))
-        .some("expected pointer.KEY=VALUE");
+        .some("expected KEY=VALUE, as in pointer.sens=0.5 or scroll.step=20");
     let try_ = construct!(Command::Try { name, assignments })
         .to_options()
         .descr("change settings until `reset` or reboot")
         .command("try");
 
     let name = device(dir);
-    let keys = positional::<String>("pointer.KEY")
-        .help("keys to reset (default: all)")
+    let keys = positional::<String>("KEY")
+        .help("keys to reset, as in pointer.sens (default: all)")
         .complete(|prefix| key_candidates(prefix, ""))
         .many();
     let reset = construct!(Command::Reset { name, keys })
@@ -221,10 +223,7 @@ fn real_main(command: Command) -> Result<(), String> {
             let current = resolve(&name)?;
             let next = config::assign(&current, &assignments)?;
             config::write_override(&name, &next.changes)?;
-            print(&show::changes(
-                &current.settings.pointer,
-                &next.settings.pointer,
-            ))
+            print(&show::changes(&current.settings, &next.settings))
         }
         Command::Reset { name, keys } if keys.is_empty() => config::remove_override(&name),
         Command::Reset { name, keys } => {
@@ -249,6 +248,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
     use bpaf::ParseFailure;
 
@@ -297,16 +297,16 @@ mod tests {
             (&["curve", "mx-ergo"], curve(&[])),
             (&["curve", "mx-ergo", "0.5", "30"], curve(&[0.5, 30.0])),
             (
-                &["try", "mx-ergo", "pointer.sens=1", "pointer.angle_x=-10"],
+                &["try", "mx-ergo", "pointer.sens=1", "scroll.step=20"],
                 Command::Try {
                     name: name(),
-                    assignments: strings(&["pointer.sens=1", "pointer.angle_x=-10"]),
+                    assignments: strings(&["pointer.sens=1", "scroll.step=20"]),
                 },
             ),
             (&["reset", "mx-ergo"], reset(&[])),
             (
-                &["reset", "mx-ergo", "pointer.sens", "pointer.cap"],
-                reset(&["pointer.sens", "pointer.cap"]),
+                &["reset", "mx-ergo", "pointer.sens", "scroll.idle_ms"],
+                reset(&["pointer.sens", "scroll.idle_ms"]),
             ),
             (
                 &["check", "a/b.toml"],
@@ -336,7 +336,10 @@ mod tests {
                 "\"json\" (toml or nix)",
             ),
             (&["curve", "mx-ergo", "0"], "must be a positive number"),
-            (&["try", "mx-ergo"], "expected pointer.KEY=VALUE"),
+            (
+                &["try", "mx-ergo"],
+                "expected KEY=VALUE, as in pointer.sens=0.5",
+            ),
             (&["completions", "fish"], "only zsh is supported"),
         ] {
             let message = error(bad);
@@ -373,19 +376,20 @@ mod tests {
                 .map(String::from)
                 .collect()
         };
-        let all_keys = config::KEYS.map(|key| format!("pointer.{key}"));
         let replies = [
             offered(&["show", ""]),
             offered(&["curve", "mx"]),
             offered(&["try", "mx-ergo", "pointer.a"]),
             offered(&["try", "mx-ergo", "pointer.sens=1", "pointer.c"]),
+            offered(&["try", "mx-ergo", "s"]),
             offered(&["reset", "mx-ergo", "pointer.sens_"]),
+            offered(&["reset", "mx-ergo", "scroll.i"]),
             offered(&["reset", "mx-ergo", "pointer.cap", ""]),
             offered(&["show", "mx-ergo", "--format", ""]),
             offered(&["completions", ""]),
         ];
         std::fs::remove_dir_all(dir).unwrap();
-        let expected: [&[&str]; 8] = [
+        let expected: [&[&str]; 10] = [
             &["--format", "--changed", "default", "mx-ergo"],
             &["mx-ergo"],
             &["pointer.angle_x=", "pointer.angle_y=", "pointer.accel="],
@@ -395,8 +399,10 @@ mod tests {
                 "pointer.calib_y=",
                 "pointer.cap=",
             ],
+            &["scroll.step=", "scroll.idle_ms="],
             &["pointer.sens_x", "pointer.sens_y"],
-            &all_keys.each_ref().map(String::as_str),
+            &["scroll.idle_ms"],
+            &config::KEYS,
             &["toml", "nix"],
             &["zsh"],
         ];

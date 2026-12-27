@@ -1,6 +1,6 @@
-use crate::config::{self, KEYS, Resolved};
+use crate::config::{self, DeviceConfig, KEYS, Resolved};
 use crate::curve::PointerConfig;
-use toml::Value;
+use toml::{Table, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Format {
@@ -16,29 +16,48 @@ fn text(v: Option<&Value>) -> String {
     v.map_or("none".into(), Value::to_string)
 }
 
+/// A value on one line, as a settings file may have it: a binding can be a table.
+fn inline(v: &Value) -> String {
+    match v {
+        Value::Table(t) => {
+            let pairs: Vec<String> = t.iter().map(|(k, v)| format!("{k} = {v}")).collect();
+            format!("{{ {} }}", pairs.join(", "))
+        }
+        other => other.to_string(),
+    }
+}
+
 fn nix(v: &Value) -> String {
     match v {
         // Nix has no float without a point, and none with an exponent.
         Value::Float(f) if f.fract() == 0.0 => format!("{f:.1}"),
         Value::Float(f) => format!("{f}"),
         Value::Array(a) => format!("[ {} ]", a.iter().map(nix).collect::<Vec<_>>().join(" ")),
+        Value::Table(t) => {
+            let pair = |(k, v): (&String, &Value)| format!("{k} = {}; ", nix(v));
+            format!("{{ {}}}", t.iter().map(pair).collect::<String>())
+        }
         other => other.to_string(),
     }
 }
 
 /// The settings in force: as a table that marks the temporary changes, or in a format
-/// to keep. `changed` leaves only the marked keys.
+/// to keep. `changed` leaves only the marked keys, which are never those of `[keys]`.
 pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> String {
-    let (base, now) = (r.base.pointer.full_table(), r.settings.pointer.full_table());
+    let (base, now) = (r.base.full(), r.settings.full());
     // Also what a change of mode took the value of.
     let marked = |key: &str| r.changes.contains_key(key) || base.get(key) != now.get(key);
-    let in_file = r.settings.pointer.to_table();
+    let in_file = r.settings.tunable();
     let keys = KEYS.iter().copied().filter(|key| match format {
         _ if changed => marked(key),
         None => base.contains_key(*key) || now.contains_key(*key),
         // A whole file leaves the defaults out.
         Some(_) => in_file.contains_key(*key),
     });
+    let bindings = match changed {
+        true => Table::new(),
+        false => config::keys_table(&r.settings.keys),
+    };
     match format {
         None => {
             let mut out = match r.changes.len() {
@@ -51,38 +70,63 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
                     true => ('*', format!("  (configured: {})", text(base.get(key)))),
                     false => (' ', String::new()),
                 };
-                let (key, value) = (format!("pointer.{key}"), text(now.get(key)));
+                let value = text(now.get(key));
                 out.push_str(&format!("{mark} {key:<16}  {value}{configured}\n"));
+            }
+            for (key, binding) in &bindings {
+                let (key, binding) = (format!("keys.{key}"), inline(binding));
+                out.push_str(&format!("  {key:<16}  {binding}\n"));
             }
             out
         }
         // A file cannot say that a key has no value. Those that lost theirs belong to
         // the curve of another mode, and go with the mode.
         Some(Format::Toml) => {
-            let pointer = keys.filter_map(|key| Some((key.to_string(), now.get(key)?.clone())));
-            config::file_text(pointer.collect())
+            let value = |key: &str| Some((key.to_string(), now.get(key)?.clone()));
+            let flat: Table = keys.filter_map(value).collect();
+            let mut file = config::nest(&flat);
+            if !bindings.is_empty() {
+                file.insert("keys".into(), bindings.into());
+            }
+            config::file_text(&file)
         }
         Some(Format::Nix) => {
             let option = match name {
                 "default" => "services.agogica.default".into(),
                 _ => format!("services.agogica.devices.{name:?}"),
             };
-            let line = |key| format!("  {key} = {};\n", now.get(key).map_or("null".into(), nix));
+            let keys: Vec<&str> = keys.collect();
+            // Only the tables that have a line.
+            let table = |name: &str, lines: String| match lines.is_empty() {
+                true => String::new(),
+                false => format!("  {name} = {{\n{lines}  }};\n"),
+            };
+            let part = |part: &str| {
+                let line = |key: &&str| {
+                    let name = key.strip_prefix(part)?.strip_prefix('.')?;
+                    let value = now.get(*key).map_or("null".into(), nix);
+                    Some(format!("    {name} = {value};\n"))
+                };
+                table(part, keys.iter().filter_map(line).collect())
+            };
+            let binding = |(key, v): (&String, &Value)| format!("    {key} = {};\n", nix(v));
             format!(
-                "{option}.pointer = {{\n{}}};\n",
-                keys.map(line).collect::<String>()
+                "{option} = {{\n{}{}{}}};\n",
+                part("pointer"),
+                part("scroll"),
+                table("keys", bindings.iter().map(binding).collect())
             )
         }
     }
 }
 
 /// What `try` changed, a line for each key.
-pub fn changes(old: &PointerConfig, new: &PointerConfig) -> String {
-    let (old, new) = (old.full_table(), new.full_table());
+pub fn changes(old: &DeviceConfig, new: &DeviceConfig) -> String {
+    let (old, new) = (old.full(), new.full());
     let differing = KEYS.iter().filter(|key| old.get(**key) != new.get(**key));
     let line = |key: &&str| {
         format!(
-            "pointer.{key}  {} -> {}\n",
+            "{key}  {} -> {}\n",
             text(old.get(*key)),
             text(new.get(*key))
         )
@@ -125,22 +169,39 @@ pub fn curve(s: &PointerConfig, speeds: &[f64]) -> String {
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
-    use crate::config::DeviceConfig;
-    use toml::Table;
 
     fn settings(pointer: &str) -> DeviceConfig {
         DeviceConfig::from_table(&format!("[pointer]\n{pointer}").parse().unwrap()).unwrap()
     }
 
-    /// The example settings with these temporary changes.
-    fn resolved(changes: &str) -> Resolved {
-        let pointer = PointerConfig::example_trackball();
-        Resolved::new(DeviceConfig { pointer }, changes.parse().unwrap()).unwrap()
+    /// The temporary changes that an override with this text holds.
+    fn changes_of(file: &str) -> Table {
+        config::changes_of(file.parse().unwrap()).unwrap()
     }
 
-    const CHANGED: &str = "sens = 0.5\ncap = 5";
-    const LUT: &str = "mode = 'lut'\nstep = 1\npoints = [0, 1, 3]\nsens_y = 1.5";
+    /// The example settings with the temporary changes of this override.
+    fn resolved(file: &str) -> Resolved {
+        let base = DeviceConfig::of(PointerConfig::example_trackball());
+        Resolved::new(base, changes_of(file)).unwrap()
+    }
+
+    /// Settings with `[scroll]` and `[keys]`, with the temporary changes of this override.
+    fn bound(file: &str) -> Resolved {
+        let base = "[scroll]
+idle_ms = 500
+[keys]
+BTN_SIDE = 'KEY_HOME'
+BTN_EXTRA = { hold = 'scroll_y', tap = 'BTN_MIDDLE', tap_ms = 150 }
+BTN_TASK = { toggle = 'scroll' }
+";
+        let base = DeviceConfig::from_table(&base.parse().unwrap()).unwrap();
+        Resolved::new(base, changes_of(file)).unwrap()
+    }
+
+    const CHANGED: &str = "[pointer]\nsens = 0.5\ncap = 5";
+    const LUT: &str = "[pointer]\nmode = 'lut'\nstep = 1\npoints = [0, 1, 3]\nsens_y = 1.5";
 
     #[test]
     fn the_table_marks_the_temporary_changes() {
@@ -159,6 +220,8 @@ mod tests {
   pointer.accel     0.6
   pointer.offset    1.6
 * pointer.cap       5.0  (configured: 10.0)
+  scroll.step       15.0
+  scroll.idle_ms    300
 "
         );
         assert_eq!(
@@ -192,11 +255,17 @@ mod tests {
   pointer.calib_y   1.0
   pointer.angle_x   0.0
   pointer.angle_y   0.0
+  scroll.step       15.0
+  scroll.idle_ms    300
 "
         );
-        assert_eq!(show("test", &r, Some(Format::Toml), false), "[pointer]\n");
-        let linear = "mode = 'linear'\naccel = 1\noffset = 0";
-        let r = Resolved::new(nothing(), linear.parse().unwrap()).unwrap();
+        assert_eq!(show("test", &r, Some(Format::Toml), false), "");
+        assert_eq!(
+            show("test", &r, Some(Format::Nix), false),
+            "services.agogica.devices.\"test\" = {\n};\n"
+        );
+        let linear = "[pointer]\nmode = 'linear'\naccel = 1\noffset = 0";
+        let r = Resolved::new(nothing(), changes_of(linear)).unwrap();
         assert_eq!(
             show("test", &r, None, true),
             "test: 3 temporary changes, which `agogica reset test` drops
@@ -225,7 +294,7 @@ mod tests {
 
     #[test]
     fn a_change_to_the_configured_value_is_still_a_change() {
-        let r = resolved("sens = 0.12");
+        let r = resolved("[pointer]\nsens = 0.12");
         assert_eq!(
             show("test", &r, None, true),
             "test: 1 temporary change, which `agogica reset test` drops
@@ -253,7 +322,7 @@ mod tests {
     #[test]
     fn changed_toml_output_is_the_override() {
         for (changes, file) in [
-            ("", "[pointer]\n"),
+            ("", ""),
             (CHANGED, "[pointer]\ncap = 5.0\nsens = 0.5\n"),
             (
                 LUT,
@@ -262,8 +331,7 @@ mod tests {
         ] {
             let shown = show("test", &resolved(changes), Some(Format::Toml), true);
             assert_eq!(shown, file);
-            let pointer = shown.parse::<Table>().unwrap()["pointer"].clone();
-            let again = Resolved::new(resolved("").base, pointer.try_into().unwrap()).unwrap();
+            let again = Resolved::new(resolved("").base, changes_of(&shown)).unwrap();
             assert_eq!(again.settings, resolved(changes).settings);
         }
     }
@@ -272,18 +340,24 @@ mod tests {
     fn nix_output_assigns_the_option_of_the_device() {
         assert_eq!(
             show("2nd-ergo", &resolved(CHANGED), Some(Format::Nix), false),
-            "services.agogica.devices.\"2nd-ergo\".pointer = {
-  mode = \"linear\";
-  sens = 0.5;
-  accel = 0.6;
-  offset = 1.6;
-  cap = 5.0;
+            "services.agogica.devices.\"2nd-ergo\" = {
+  pointer = {
+    mode = \"linear\";
+    sens = 0.5;
+    accel = 0.6;
+    offset = 1.6;
+    cap = 5.0;
+  };
 };
 "
         );
         assert_eq!(
             show("default", &resolved(CHANGED), Some(Format::Nix), true),
-            "services.agogica.default.pointer = {\n  sens = 0.5;\n  cap = 5.0;\n};\n"
+            "services.agogica.default = {\n  pointer = {\n    sens = 0.5;\n    cap = 5.0;\n  };\n};\n"
+        );
+        assert_eq!(
+            show("default", &resolved(""), Some(Format::Nix), true),
+            "services.agogica.default = {\n};\n"
         );
     }
 
@@ -291,14 +365,99 @@ mod tests {
     fn changed_nix_output_sets_the_keys_that_lost_their_value_to_null() {
         assert_eq!(
             show("default", &resolved(LUT), Some(Format::Nix), true),
-            "services.agogica.default.pointer = {
-  mode = \"lut\";
-  sens_y = 1.5;
-  accel = null;
-  offset = null;
-  cap = null;
-  step = 1.0;
-  points = [ 0.0 1.0 3.0 ];
+            "services.agogica.default = {
+  pointer = {
+    mode = \"lut\";
+    sens_y = 1.5;
+    accel = null;
+    offset = null;
+    cap = null;
+    step = 1.0;
+    points = [ 0.0 1.0 3.0 ];
+  };
+};
+"
+        );
+    }
+
+    #[test]
+    fn the_table_lists_scroll_with_marks_and_the_keys_without() {
+        let r = bound("[scroll]\nstep = 30");
+        assert_eq!(
+            show("test", &r, None, false),
+            "test: 1 temporary change, which `agogica reset test` drops
+  pointer.sens      1.0
+  pointer.sens_x    1.0
+  pointer.sens_y    1.0
+  pointer.calib     1.0
+  pointer.calib_x   1.0
+  pointer.calib_y   1.0
+  pointer.angle_x   0.0
+  pointer.angle_y   0.0
+* scroll.step       30.0  (configured: 15.0)
+  scroll.idle_ms    500
+  keys.BTN_EXTRA    { hold = \"scroll_y\", tap = \"BTN_MIDDLE\", tap_ms = 150 }
+  keys.BTN_SIDE     \"KEY_HOME\"
+  keys.BTN_TASK     { toggle = \"scroll\" }
+"
+        );
+        assert_eq!(
+            show("test", &r, None, true),
+            "test: 1 temporary change, which `agogica reset test` drops
+* scroll.step       30.0  (configured: 15.0)
+"
+        );
+    }
+
+    #[test]
+    fn toml_output_has_scroll_and_keys_and_the_changed_one_no_keys() {
+        let r = bound("[scroll]\nstep = 30");
+        let file = show("test", &r, Some(Format::Toml), false);
+        assert_eq!(
+            DeviceConfig::from_table(&file.parse().unwrap()).unwrap(),
+            r.settings
+        );
+        assert_eq!(r.settings.keys.len(), 3);
+        assert!(
+            file.contains("[scroll]\nidle_ms = 500\nstep = 30.0\n"),
+            "{file}"
+        );
+        assert_eq!(
+            show("test", &r, Some(Format::Toml), true),
+            "[scroll]\nstep = 30.0\n"
+        );
+    }
+
+    #[test]
+    fn nix_output_has_a_table_for_each_part_that_has_a_key() {
+        let r = bound("[scroll]\nstep = 30\n[pointer]\nsens = 0.5");
+        assert_eq!(
+            show("test", &r, Some(Format::Nix), false),
+            "services.agogica.devices.\"test\" = {
+  pointer = {
+    sens = 0.5;
+  };
+  scroll = {
+    step = 30.0;
+    idle_ms = 500;
+  };
+  keys = {
+    BTN_EXTRA = { hold = \"scroll_y\"; tap = \"BTN_MIDDLE\"; tap_ms = 150; };
+    BTN_SIDE = \"KEY_HOME\";
+    BTN_TASK = { toggle = \"scroll\"; };
+  };
+};
+"
+        );
+        assert_eq!(
+            show("test", &r, Some(Format::Nix), true),
+            "services.agogica.devices.\"test\" = {
+  pointer = {
+    sens = 0.5;
+  };
+  scroll = {
+    step = 30.0;
+  };
 };
 "
         );
@@ -327,15 +486,22 @@ mod tests {
 
     #[test]
     fn try_reports_each_key_it_changed() {
-        let (old, new) = (
-            resolved("").settings.pointer,
-            resolved(CHANGED).settings.pointer,
-        );
+        let (old, new) = (resolved("").settings, resolved(CHANGED).settings);
         assert_eq!(
             changes(&old, &new),
             "pointer.sens  0.12 -> 0.5\npointer.cap  10.0 -> 5.0\n"
         );
         assert_eq!(changes(&new, &new), "");
+        assert_eq!(
+            changes(&new, &bound("[scroll]\nidle_ms = 1000").settings),
+            "pointer.mode  \"linear\" -> none
+pointer.sens  0.5 -> 1.0
+pointer.accel  0.6 -> none
+pointer.offset  1.6 -> none
+pointer.cap  5.0 -> none
+scroll.idle_ms  300 -> 1000
+"
+        );
     }
 
     #[test]

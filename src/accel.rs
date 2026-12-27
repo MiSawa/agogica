@@ -26,11 +26,16 @@ impl From<&PointerConfig> for PointerTransform {
 }
 
 impl PointerTransform {
-    /// What the motion `(dx, dy)` over `dt` ms becomes, before rounding. The calibrated
-    /// motion is both what the curve reads the speed of and what it multiplies.
-    fn motion(&self, dt: f64, dx: f64, dy: f64) -> (f64, f64) {
+    /// The motion `(dx, dy)` turned and calibrated. It is what the curve reads the speed of
+    /// and multiplies, and what a mode gets when it takes the motion from the pointer.
+    pub fn calibrated(&self, dx: f64, dy: f64) -> (f64, f64) {
         let [xx, xy, yx, yy] = self.calibrate;
-        let (ux, uy) = (xx * dx + xy * dy, yx * dx + yy * dy);
+        (xx * dx + xy * dy, yx * dx + yy * dy)
+    }
+
+    /// What the motion `(dx, dy)` over `dt` ms becomes, before rounding.
+    fn motion(&self, dt: f64, dx: f64, dy: f64) -> (f64, f64) {
+        let (ux, uy) = self.calibrated(dx, dy);
         let m = self.curve.multiplier(ux.hypot(uy) / dt);
         (self.sens.0 * ux * m, self.sens.1 * uy * m)
     }

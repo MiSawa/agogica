@@ -1,5 +1,7 @@
 use crate::accel::{Accelerator, PointerTransform};
-use crate::config;
+use crate::config::{self, DeviceConfig};
+use crate::keys::{Binding, Bindings, Keys};
+use crate::scroll::{NOTCH, Scroll, ScrollConfig, WHEELS};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
@@ -12,16 +14,41 @@ use std::time::UNIX_EPOCH;
 
 const EVIOCSCLOCKID: libc::c_ulong = 0x4004_45a0;
 
-/// What becomes of one device's events on their way to the clone. It holds no file, so
-/// that it can be tested: `run` reads and writes for it.
+/// What a frame needs of the settings that a reload may change.
+struct Live {
+    pointer: PointerTransform,
+    scroll: ScrollConfig,
+}
+
+impl From<&DeviceConfig> for Live {
+    fn from(c: &DeviceConfig) -> Self {
+        Live {
+            pointer: PointerTransform::from(&c.pointer),
+            scroll: c.scroll.clone(),
+        }
+    }
+}
+
+/// What becomes of one device's events on their way to the clone. It holds no file and
+/// reads no clock, so that it can be tested: `run` reads and writes for it, and the time
+/// is that of the events.
 #[derive(Default)]
 struct Core {
     acc: Accelerator,
+    keys: Keys,
+    scroll: Scroll,
+    /// The codes of the wheel axes of the device whose high-resolution axis only the
+    /// clone has, each with the code of that axis.
+    add_hi_res: Vec<(u16, u16)>,
     /// The frame in progress, up to its SYN_REPORT.
     frame: Vec<InputEvent>,
     /// After a drop: what is left of the frame that was cut is not whole.
     cut: bool,
-    clone_keys_down: AttributeSet<KeyCode>,
+}
+
+fn time_us(ev: &InputEvent) -> u64 {
+    let since_zero = ev.timestamp().duration_since(UNIX_EPOCH);
+    since_zero.map_or(0, |d| d.as_micros() as u64)
 }
 
 impl Core {
@@ -31,12 +58,13 @@ impl Core {
     /// SYN_DROPPED says that the kernel threw events away. Reading the key state then
     /// also removes the key events that the kernel still has queued, so the state is
     /// newer than every key event read before it and older than every one read after:
-    /// the rest of this read is thrown away, the clone gets what differs, and the key
-    /// events that follow count again at once. The other events wait for the next
-    /// SYN_REPORT when the read ended inside a frame, which then has lost its beginning.
+    /// the rest of this read is thrown away, the keys that changed unseen go through the
+    /// bindings as the others do, and the key events that follow count again at once.
+    /// The other events wait for the next SYN_REPORT when the read ended inside a frame,
+    /// which then has lost its beginning.
     fn feed(
         &mut self,
-        transform: &PointerTransform,
+        live: &Live,
         events: impl IntoIterator<Item = InputEvent>,
         key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
     ) -> io::Result<Vec<Vec<InputEvent>>> {
@@ -55,24 +83,11 @@ impl Core {
                 self.frame.clear();
                 self.acc.reset_timing();
                 self.cut = !events.by_ref().last().is_some_and(|last| is_report(&last));
-                let now = key_state()?;
-                let changed = |k: &KeyCode| now.contains(*k) != self.clone_keys_down.contains(*k);
-                let keys = self
-                    .clone_keys_down
-                    .iter()
-                    .chain(now.iter())
-                    .filter(changed);
-                out.push(
-                    keys.map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(k) as i32))
-                        .collect(),
-                );
-                self.clone_keys_down = now;
+                let mut keys = Vec::new();
+                self.keys.sync(&key_state()?, time_us(&ev), &mut keys);
+                out.push(keys);
             } else if is_report(&ev) {
-                let t_us = ev
-                    .timestamp()
-                    .duration_since(UNIX_EPOCH)
-                    .map_or(0, |d| d.as_micros() as u64);
-                out.push(self.end_frame(transform, t_us));
+                out.extend(self.end_frame(live, time_us(&ev)));
                 self.cut = false;
             }
         }
@@ -80,35 +95,55 @@ impl Core {
         Ok(out)
     }
 
-    /// The frame as the clone gets it: the motion through the curve and after the rest,
-    /// which passes as it is. Every event is made anew, so that none carries a time and
-    /// the kernel stamps them all as it does the motion.
-    fn end_frame(&mut self, transform: &PointerTransform, t_us: u64) -> Vec<InputEvent> {
+    /// The frame as the clone gets it, and after it a frame that releases the keys that
+    /// it tapped. The keys go through the bindings first. The motion then goes to the
+    /// mode that is in force after them, or through the curve when none is, and comes
+    /// after the rest, which passes as it is. Every event is made anew, so that none
+    /// carries a time and the kernel stamps them all as it does the motion.
+    fn end_frame(&mut self, live: &Live, t_us: u64) -> [Vec<InputEvent>; 2] {
         let (mut dx, mut dy) = (0i32, 0i32);
         let mut out = Vec::with_capacity(self.frame.len() + 2);
         for ev in self.frame.drain(..) {
-            if ev.event_type() == EventType::RELATIVE && ev.code() == RelativeAxisCode::REL_X.0 {
-                dx = dx.saturating_add(ev.value());
-            } else if ev.event_type() == EventType::RELATIVE
-                && ev.code() == RelativeAxisCode::REL_Y.0
-            {
-                dy = dy.saturating_add(ev.value());
+            let (ty, code, value) = (ev.event_type(), ev.code(), ev.value());
+            if ty == EventType::KEY {
+                self.keys.key(KeyCode(code), value, t_us, &mut out);
+            } else if ty == EventType::RELATIVE && code == RelativeAxisCode::REL_X.0 {
+                dx = dx.saturating_add(value);
+            } else if ty == EventType::RELATIVE && code == RelativeAxisCode::REL_Y.0 {
+                dy = dy.saturating_add(value);
             } else {
-                if ev.event_type() == EventType::KEY && ev.value() == 0 {
-                    self.clone_keys_down.remove(KeyCode(ev.code()));
-                } else if ev.event_type() == EventType::KEY {
-                    self.clone_keys_down.insert(KeyCode(ev.code()));
+                out.push(InputEvent::new(ty.0, code, value));
+                // libinput makes up no high-resolution event for the wheel of a virtual
+                // device that has the high-resolution axis, as the clone then has.
+                let is_low = |(low, _): &&(u16, u16)| ty == EventType::RELATIVE && *low == code;
+                if let Some((_, high)) = self.add_hi_res.iter().find(is_low) {
+                    out.push(InputEvent::new(ty.0, *high, value.saturating_mul(NOTCH)));
                 }
-                out.push(InputEvent::new(ev.event_type().0, ev.code(), ev.value()));
             }
         }
-        let (ox, oy) = self.acc.frame(transform, t_us, dx, dy);
-        for (code, value) in [(RelativeAxisCode::REL_X, ox), (RelativeAxisCode::REL_Y, oy)] {
-            if value != 0 {
-                out.push(InputEvent::new(EventType::RELATIVE.0, code.0, value));
+        match self.keys.mode() {
+            _ if (dx, dy) == (0, 0) => {}
+            None => {
+                let (ox, oy) = self.acc.frame(&live.pointer, t_us, dx, dy);
+                for (code, value) in [(RelativeAxisCode::REL_X, ox), (RelativeAxisCode::REL_Y, oy)]
+                {
+                    if value != 0 {
+                        out.push(InputEvent::new(EventType::RELATIVE.0, code.0, value));
+                    }
+                }
+            }
+            Some(mode) => {
+                if self.keys.entered() {
+                    self.scroll.reset();
+                }
+                let (ux, uy) = live.pointer.calibrated(dx as f64, dy as f64);
+                self.keys.moved(ux.hypot(uy) / live.scroll.step);
+                self.scroll.frame(&live.scroll, mode, t_us, (ux, uy), &mut out);
             }
         }
-        out
+        let mut after = Vec::new();
+        self.keys.release_taps(&mut after);
+        [out, after]
     }
 }
 
@@ -123,16 +158,32 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
     rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
 }
 
-fn clone_of(dev: &RawDevice, name: &str) -> io::Result<VirtualDevice> {
+/// The clone has what the device has, and what the bindings add to it: the keys that
+/// they send and, with `wheels`, the wheel axes that a scroll mode sends. A device node
+/// cannot take a key or an axis later.
+fn clone_of(
+    dev: &RawDevice,
+    name: &str,
+    bindings: &Bindings,
+    wheels: bool,
+) -> io::Result<VirtualDevice> {
     let mut b = VirtualDevice::builder()?
         .name(name)
         .input_id(dev.input_id());
-    if let Some(k) = dev.supported_keys() {
-        b = b.with_keys(k)?;
+    let mut keys: AttributeSet<KeyCode> = dev.supported_keys().into_iter().flatten().collect();
+    for key in bindings.values().filter_map(Binding::output) {
+        keys.insert(key);
     }
-    if let Some(r) = dev.supported_relative_axes() {
-        b = b.with_relative_axes(r)?;
+    if keys.iter().next().is_some() {
+        b = b.with_keys(&keys)?;
     }
+    let axes = dev.supported_relative_axes().into_iter().flatten();
+    let mut axes: AttributeSet<RelativeAxisCode> = axes.collect();
+    for (low, high) in WHEELS.into_iter().filter(|_| wheels) {
+        axes.insert(low);
+        axes.insert(high);
+    }
+    b = b.with_relative_axes(&axes)?;
     if let Some(m) = dev.misc_properties() {
         b = b.with_msc(m)?;
     }
@@ -194,7 +245,10 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
     if let Some(why) = &current.ignored {
         eprintln!("temporary changes ignored: {why}");
     }
-    let mut transform = PointerTransform::from(&current.settings.pointer);
+    let mut live = Live::from(&current.settings);
+    // As they are at the start, also after a reload: the clone's keys are made for them.
+    let bindings = current.base.keys.clone();
+    let wheels = bindings.values().any(|binding| binding.mode().is_some());
 
     // RawDevice and not Device, which resyncs after SYN_DROPPED by itself and hides it:
     // the clone's keys could not be set right then.
@@ -247,14 +301,24 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
             return gone("read", e);
         }
     }
-    let mut clone =
-        clone_of(&dev, &format!("agogica {name}")).map_err(|e| format!("uinput: {e}"))?;
+    let mut clone = clone_of(&dev, &format!("agogica {name}"), &bindings, wheels)
+        .map_err(|e| format!("uinput: {e}"))?;
+    let has = |axis| {
+        let axes = dev.supported_relative_axes();
+        axes.is_some_and(|axes| axes.contains(axis))
+    };
+    let lacking = WHEELS.iter().filter(|(_, high)| wheels && !has(*high));
+    let add_hi_res = lacking.map(|(low, high)| (low.0, high.0)).collect();
     eprintln!(
         "grabbed {path}, serving as \"agogica {name}\" with the {}",
         current.state()
     );
 
-    let mut core = Core::default();
+    let mut core = Core {
+        keys: Keys::new(bindings),
+        add_hi_res,
+        ..Core::default()
+    };
     loop {
         let mut fds = [
             libc::pollfd {
@@ -288,7 +352,7 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
                     if (&next.settings, next.state()) != (&current.settings, current.state()) {
                         eprintln!("settings reloaded: {}", next.state());
                     }
-                    transform = PointerTransform::from(&next.settings.pointer);
+                    live = Live::from(&next.settings);
                     current = next;
                 }
                 Err(e) => eprintln!("keeping current settings: {e}"),
@@ -300,7 +364,7 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(e) => return gone("read", e),
             };
-            let frames = match core.feed(&transform, events, || dev.get_key_state()) {
+            let frames = match core.feed(&live, events, || dev.get_key_state()) {
                 Ok(frames) => frames,
                 Err(e) => return gone("key state", e),
             };
@@ -317,8 +381,10 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
     use crate::curve::PointerConfig;
+    use crate::scroll::Mode;
 
     const SYN: (EventType, u16) = (
         EventType::SYNCHRONIZATION,
@@ -330,18 +396,22 @@ mod tests {
     );
     const LEFT: (EventType, u16) = (EventType::KEY, KeyCode::BTN_LEFT.0);
     const RIGHT: (EventType, u16) = (EventType::KEY, KeyCode::BTN_RIGHT.0);
+    const MIDDLE: (EventType, u16) = (EventType::KEY, KeyCode::BTN_MIDDLE.0);
+    const HOME: (EventType, u16) = (EventType::KEY, KeyCode::KEY_HOME.0);
     const X: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_X.0);
+    const Y: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_Y.0);
     const WHEEL: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_WHEEL.0);
+    const WHEEL_HI: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_WHEEL_HI_RES.0);
 
     type Event = ((EventType, u16), i32);
 
-    /// Feeds one read to a core that doubles the motion, with `held` as the device's
-    /// keys, and gives the frames it returns.
+    /// Feeds one read to a core that doubles the motion of the pointer, with `held` as
+    /// the device's keys, and gives the frames it returns.
     fn feed(core: &mut Core, read: &[Event], held: &[KeyCode]) -> Vec<Vec<Event>> {
-        let double = PointerTransform::from(&PointerConfig {
+        let double = Live::from(&DeviceConfig::of(PointerConfig {
             sens: 2.0,
             ..PointerConfig::FLAT
-        });
+        }));
         // With a time, as the kernel's events have.
         let events = read
             .iter()
@@ -429,5 +499,119 @@ mod tests {
         // A read that ends with its frame leaves the next frame whole.
         assert!(feed(&mut core, &[(DROPPED, 0), (X, 9), (SYN, 0)], &[]).is_empty());
         assert_eq!(feed(&mut core, &[(X, 5), (SYN, 0)], &[]), [[(X, 10)]]);
+    }
+
+    /// RIGHT sends HOME, and MIDDLE scrolls while it is held and taps itself.
+    fn bound() -> Core {
+        let hold = Binding::Hold {
+            mode: Mode::ScrollY,
+            tap: Some(KeyCode::BTN_MIDDLE),
+            tap_ms: Binding::TAP_MS,
+        };
+        Core {
+            keys: Keys::new(Bindings::from([
+                (KeyCode::BTN_RIGHT, Binding::Key(KeyCode::KEY_HOME)),
+                (KeyCode::BTN_MIDDLE, hold),
+            ])),
+            ..Core::default()
+        }
+    }
+
+    #[test]
+    fn a_bound_key_comes_out_as_the_key_it_is_bound_to() {
+        let mut core = bound();
+        let read = [
+            (RIGHT, 1),
+            (LEFT, 1),
+            (X, 2),
+            (SYN, 0),
+            (RIGHT, 0),
+            (SYN, 0),
+        ];
+        assert_eq!(
+            feed(&mut core, &read, &[]),
+            [vec![(HOME, 1), (LEFT, 1), (X, 4)], vec![(HOME, 0)]]
+        );
+    }
+
+    #[test]
+    fn a_held_mode_takes_the_calibrated_motion_from_the_pointer() {
+        let mut core = bound();
+        // The key counts before the motion of its frame. 30 counts are two notches.
+        let read = [
+            (X, 3),
+            (Y, 30),
+            (MIDDLE, 1),
+            (SYN, 0),
+            (MIDDLE, 0),
+            (SYN, 0),
+        ];
+        assert_eq!(
+            feed(&mut core, &read, &[]),
+            [[(WHEEL_HI, -240), (WHEEL, -2)]]
+        );
+        assert_eq!(feed(&mut core, &[(Y, 30), (SYN, 0)], &[]), [[(Y, 60)]]);
+        // What was left of the motion is gone when the mode is entered again.
+        let read = [(MIDDLE, 1), (Y, 1), (SYN, 0), (MIDDLE, 0), (Y, 1), (SYN, 0)];
+        feed(&mut core, &read, &[]);
+        let read = [(MIDDLE, 1), (Y, 14), (SYN, 0), (Y, 1), (SYN, 0)];
+        assert_eq!(
+            feed(&mut core, &read, &[]),
+            [vec![(WHEEL_HI, -112)], vec![(WHEEL_HI, -8), (WHEEL, -1)]]
+        );
+    }
+
+    #[test]
+    fn a_tap_is_pressed_in_one_frame_and_released_in_the_next() {
+        let mut core = bound();
+        let read = [(MIDDLE, 1), (SYN, 0), (MIDDLE, 0), (LEFT, 1), (SYN, 0)];
+        assert_eq!(
+            feed(&mut core, &read, &[]),
+            [vec![(MIDDLE, 1), (LEFT, 1)], vec![(MIDDLE, 0)]]
+        );
+        // Less than a notch of motion still taps, and scrolls.
+        let read = [(MIDDLE, 1), (Y, 7), (SYN, 0), (MIDDLE, 0), (SYN, 0)];
+        assert_eq!(
+            feed(&mut core, &read, &[]),
+            [[(WHEEL_HI, -56)], [(MIDDLE, 1)], [(MIDDLE, 0)]]
+        );
+    }
+
+    #[test]
+    fn a_wheel_whose_high_resolution_only_the_clone_has_gets_it_added() {
+        let mut core = Core {
+            add_hi_res: vec![(WHEEL.1, WHEEL_HI.1)],
+            ..Core::default()
+        };
+        let read = [(WHEEL, -2), (X, 1), (SYN, 0)];
+        assert_eq!(
+            feed(&mut core, &read, &[]),
+            [[(WHEEL, -2), (WHEEL_HI, -240), (X, 2)]]
+        );
+        // A device that has the axis sends the event itself.
+        let read = [(WHEEL, 1), (WHEEL_HI, 120), (SYN, 0)];
+        assert_eq!(
+            feed(&mut Core::default(), &read, &[]),
+            [[(WHEEL, 1), (WHEEL_HI, 120)]]
+        );
+    }
+
+    #[test]
+    fn after_a_drop_the_keys_that_changed_go_through_the_bindings() {
+        let mut core = bound();
+        // Each read ends with its frame, so that the next frame is whole.
+        let dropped = [(DROPPED, 0), (SYN, 0)];
+        let held = [KeyCode::BTN_RIGHT, KeyCode::BTN_MIDDLE];
+        assert_eq!(feed(&mut core, &dropped, &held), [[(HOME, 1)]]);
+        // The press of MIDDLE was lost, and it holds the mode from there.
+        assert_eq!(
+            feed(&mut core, &[(Y, 15), (SYN, 0)], &held),
+            [[(WHEEL_HI, -120), (WHEEL, -1)]]
+        );
+        // Its release was lost too: the mode is left, and nothing is tapped.
+        assert_eq!(feed(&mut core, &dropped, &[]), [[(HOME, 0)]]);
+        assert_eq!(feed(&mut core, &[(Y, 15), (SYN, 0)], &[]), [[(Y, 30)]]);
+        // The release that is then read belongs to no press.
+        assert!(feed(&mut core, &[(MIDDLE, 0), (RIGHT, 0), (SYN, 0)], &[]).is_empty());
     }
 }
