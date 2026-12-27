@@ -258,7 +258,7 @@ mod tests {
             std::fs::write(dir.join(file), "").unwrap();
         }
         let dir: &'static Path = dir.leak();
-        // Revision 1 is what nix/completion.zsh asks for.
+        // Revision 1 is what nix/drv/completion.zsh asks for.
         let offered = |word: &str| -> Vec<String> {
             let args = ["--bpaf-complete-rev=1", "show", word];
             let reply = options(dir)
