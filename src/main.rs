@@ -4,6 +4,7 @@ mod curve;
 mod daemon;
 
 use bpaf::{OptionParser, Parser, construct, positional};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -86,26 +87,41 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
     ExitCode::from(1)
 }
 
+/// Not `print!`, which panics when no one reads any more, as in `agogica show x | true`.
+fn print(text: &str) {
+    let _ = std::io::stdout().write_all(text.as_bytes());
+}
+
 fn real_main(command: Command) -> Result<(), String> {
     match command {
         Command::Run { name, node } => daemon::run(&name, &node),
         Command::Try { name, assignments } => {
-            let (current, _) = config::effective(&name)?;
-            let next = config::merge(&current, &assignments)?;
+            let current = config::effective(&name)?;
+            if let Some(why) = &current.ignored {
+                eprintln!("agogica: replacing the override, which is invalid: {why}");
+            }
+            let next = config::merge(&current.settings, &assignments)?;
             config::write_override(&name, &next)?;
-            print!("{}", config::describe(&next.pointer));
+            print(&config::describe(&next.pointer));
             Ok(())
         }
         Command::Reset { name } => config::remove_override(&name),
         Command::Show { name } => {
-            let (s, src) = config::effective(&name)?;
-            let file = match src {
+            let config::Effective { settings, source, ignored } = config::effective(&name)?;
+            if let Some(why) = ignored {
+                eprintln!("agogica: the override is invalid, and `agogica reset {name}` removes it: {why}");
+            }
+            let file = match source {
                 config::Source::Base => config::base_path(&name),
                 config::Source::Override => config::override_path(&name),
             };
-            println!("{name}: {src:?} settings from {}\n", file.display());
-            print!("{}", config::describe(&s.pointer));
-            println!("\n{}.pointer = {};", config::option_path(&name), config::to_nix(&s.pointer));
+            print(&format!(
+                "{name}: {source:?} settings from {}\n\n{}\n{}.pointer = {};\n",
+                file.display(),
+                config::describe(&settings.pointer),
+                config::option_path(&name),
+                config::to_nix(&settings.pointer)
+            ));
             Ok(())
         }
         Command::Check { file } => {

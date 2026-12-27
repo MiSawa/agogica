@@ -1,5 +1,5 @@
 use crate::accel::{Accelerator, PointerTransform};
-use crate::config::{self, DeviceConfig, Source};
+use crate::config;
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
@@ -13,76 +13,93 @@ use std::time::UNIX_EPOCH;
 
 const EVIOCSCLOCKID: libc::c_ulong = 0x4004_45a0;
 
+/// What becomes of one device's events on their way to the clone. It holds no file, so
+/// that it can be tested: `run` reads and writes for it.
+#[derive(Default)]
+struct Core {
+    acc: Accelerator,
+    /// The frame in progress, up to its SYN_REPORT.
+    frame: Vec<InputEvent>,
+    /// After a drop: what is left of the frame that was cut is not whole.
+    cut: bool,
+    /// The keys the clone holds down.
+    down: AttributeSet<KeyCode>,
+}
+
+impl Core {
+    /// Takes what one read gave and returns the frames for the clone, each without its
+    /// SYN_REPORT. `key_state` reads which keys the device holds down.
+    ///
+    /// SYN_DROPPED says that the kernel threw events away. Reading the key state then
+    /// also removes the key events that the kernel still has queued, so the state is
+    /// newer than every key event read before it and older than every one read after:
+    /// the rest of this read is thrown away, the clone gets what differs, and the key
+    /// events that follow count again at once. Only the other events wait for the next
+    /// SYN_REPORT, since their frame may have lost its beginning.
+    fn feed(
+        &mut self,
+        transform: &PointerTransform,
+        events: impl IntoIterator<Item = InputEvent>,
+        key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
+    ) -> io::Result<Vec<Vec<InputEvent>>> {
+        let mut out: Vec<Vec<InputEvent>> = Vec::new();
+        for ev in events {
+            if ev.event_type() != EventType::SYNCHRONIZATION {
+                if !self.cut || ev.event_type() == EventType::KEY {
+                    self.frame.push(ev);
+                }
+            } else if ev.code() == SynchronizationCode::SYN_DROPPED.0 {
+                self.frame.clear();
+                self.acc.reset_timing();
+                self.cut = true;
+                let now = key_state()?;
+                let changed = |k: &KeyCode| now.contains(*k) != self.down.contains(*k);
+                let keys: Vec<KeyCode> = self.down.iter().chain(now.iter()).filter(changed).collect();
+                out.push(keys.iter().map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(*k) as i32)).collect());
+                self.down = now;
+                break;
+            } else if ev.code() == SynchronizationCode::SYN_REPORT.0 {
+                let t_us = ev.timestamp().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+                out.push(self.end_frame(transform, t_us));
+                self.cut = false;
+            }
+        }
+        out.retain(|frame| !frame.is_empty());
+        Ok(out)
+    }
+
+    /// The frame as the clone gets it: the motion through the curve and after the rest,
+    /// which passes as it is. Every event is made anew, so that none carries a time and
+    /// the kernel stamps them all as it does the motion.
+    fn end_frame(&mut self, transform: &PointerTransform, t_us: u64) -> Vec<InputEvent> {
+        let (mut dx, mut dy) = (0i32, 0i32);
+        let mut out = Vec::with_capacity(self.frame.len() + 2);
+        for ev in self.frame.drain(..) {
+            if ev.event_type() == EventType::RELATIVE && ev.code() == RelativeAxisCode::REL_X.0 {
+                dx = dx.saturating_add(ev.value());
+            } else if ev.event_type() == EventType::RELATIVE && ev.code() == RelativeAxisCode::REL_Y.0 {
+                dy = dy.saturating_add(ev.value());
+            } else {
+                if ev.event_type() == EventType::KEY && ev.value() == 0 {
+                    self.down.remove(KeyCode(ev.code()));
+                } else if ev.event_type() == EventType::KEY {
+                    self.down.insert(KeyCode(ev.code()));
+                }
+                out.push(InputEvent::new(ev.event_type().0, ev.code(), ev.value()));
+            }
+        }
+        let (ox, oy) = self.acc.frame(transform, t_us, dx, dy);
+        for (code, value) in [(RelativeAxisCode::REL_X, ox), (RelativeAxisCode::REL_Y, oy)] {
+            if value != 0 {
+                out.push(InputEvent::new(EventType::RELATIVE.0, code.0, value));
+            }
+        }
+        out
+    }
+}
+
 fn errno() -> io::Error {
     io::Error::last_os_error()
-}
-
-fn set_monotonic_clock(fd: i32) -> io::Result<()> {
-    let clk: libc::c_int = libc::CLOCK_MONOTONIC;
-    if unsafe { libc::ioctl(fd, EVIOCSCLOCKID, &clk as *const libc::c_int) } < 0 {
-        return Err(errno());
-    }
-    Ok(())
-}
-
-fn set_nonblocking(fd: i32) -> io::Result<()> {
-    unsafe {
-        let flags = libc::fcntl(fd, libc::F_GETFL);
-        if flags < 0 || libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) < 0 {
-            return Err(errno());
-        }
-    }
-    Ok(())
-}
-
-fn watch_run_dir() -> Option<OwnedFd> {
-    unsafe {
-        let fd = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
-        if fd < 0 {
-            eprintln!("inotify_init1: {}", errno());
-            return None;
-        }
-        let owned = OwnedFd::from_raw_fd(fd);
-        let dir = CString::new(config::RUN_DIR).unwrap();
-        let mask = libc::IN_CLOSE_WRITE
-            | libc::IN_MOVED_TO
-            | libc::IN_MOVED_FROM
-            | libc::IN_DELETE
-            | libc::IN_CREATE;
-        if libc::inotify_add_watch(fd, dir.as_ptr(), mask) < 0 {
-            eprintln!(
-                "cannot watch {}: {}; overrides will not be picked up",
-                config::RUN_DIR,
-                errno()
-            );
-            return None;
-        }
-        Some(owned)
-    }
-}
-
-fn drain(fd: &OwnedFd) {
-    let mut buf = [0u8; 4096];
-    loop {
-        let n = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
-        if n <= 0 {
-            break;
-        }
-    }
-}
-
-fn load(name: &str) -> (DeviceConfig, Source) {
-    match config::effective(name) {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("override ignored: {e}");
-            let s = config::read_settings(&config::base_path(name)).unwrap_or_else(|e| {
-                eprintln!("{e}");
-                std::process::exit(1);
-            });
-            (s, Source::Base)
-        }
-    }
 }
 
 fn is_relative_pointer(dev: &RawDevice) -> bool {
@@ -92,55 +109,113 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
     rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
 }
 
-pub fn run(name: &str, devnode: &str) -> Result<(), String> {
-    let path = devnode;
-    let (mut current, mut source) = load(name);
-    let mut transform = PointerTransform::from(&current.pointer);
+fn clone_of(dev: &RawDevice, name: &str) -> io::Result<VirtualDevice> {
+    let mut b = VirtualDevice::builder()?.name(name).input_id(dev.input_id());
+    if let Some(k) = dev.supported_keys() {
+        b = b.with_keys(k)?;
+    }
+    if let Some(r) = dev.supported_relative_axes() {
+        b = b.with_relative_axes(r)?;
+    }
+    if let Some(m) = dev.misc_properties() {
+        b = b.with_msc(m)?;
+    }
+    let props: AttributeSet<PropType> = dev.properties().iter().collect();
+    b.with_properties(&props)?.build()
+}
+
+/// Grabs the device unless one of its keys is down: whoever read the press from the
+/// device would never read the release. The second look is for a press just before the
+/// grab; it also drops the key events queued until then, which the others have read.
+fn grab_if_idle(dev: &mut RawDevice) -> io::Result<bool> {
+    fn idle(dev: &RawDevice) -> io::Result<bool> {
+        Ok(dev.get_key_state()?.iter().next().is_none())
+    }
+    if !idle(dev)? {
+        return Ok(false);
+    }
+    dev.grab()?;
+    if !idle(dev)? {
+        dev.ungrab()?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+/// Watches for overrides, and for /run/agogica itself to appear, as it does again after
+/// it was removed. The first fails while the directory is missing.
+fn watch(inotify: &OwnedFd) {
+    let add = |path: &str, mask: u32| {
+        let path = CString::new(path).unwrap();
+        unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), path.as_ptr(), mask) };
+    };
+    let changed = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO;
+    add(config::RUN_DIR, changed | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF);
+    add("/run", libc::IN_CREATE | libc::IN_MOVED_TO);
+}
+
+fn drain(fd: &OwnedFd) {
+    let mut buf = [0u8; 4096];
+    while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+}
+
+pub fn run(name: &str, path: &str) -> Result<(), String> {
+    // The watch comes before the first load, so that no override is written unseen.
+    let inotify = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
+    if inotify < 0 {
+        return Err(format!("inotify_init1: {}", errno()));
+    }
+    let inotify = unsafe { OwnedFd::from_raw_fd(inotify) };
+    watch(&inotify);
+    let mut current = config::effective(name)?;
+    if let Some(why) = &current.ignored {
+        eprintln!("override ignored: {why}");
+    }
+    let mut transform = PointerTransform::from(&current.settings.pointer);
+
+    // RawDevice and not Device, which resyncs after SYN_DROPPED by itself and hides it:
+    // the clone's keys could not be set right then.
     let mut dev = RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?;
     if !is_relative_pointer(&dev) {
         eprintln!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
     }
     let fd = dev.as_raw_fd();
-    set_monotonic_clock(fd).map_err(|e| format!("EVIOCSCLOCKID: {e}"))?;
-    set_nonblocking(fd).map_err(|e| format!("O_NONBLOCK: {e}"))?;
-
-    let vname = format!("agogica {name}");
-    let mut b = VirtualDevice::builder()
-        .map_err(|e| format!("/dev/uinput: {e}"))?
-        .name(&vname)
-        .input_id(dev.input_id());
-    let err = |e: io::Error| format!("uinput setup: {e}");
-    if let Some(k) = dev.supported_keys() {
-        b = b.with_keys(k).map_err(err)?;
+    // The times are only used for the interval between two frames, which the monotonic
+    // clock measures even when the wall clock is set.
+    let clock: libc::c_int = libc::CLOCK_MONOTONIC;
+    if unsafe { libc::ioctl(fd, EVIOCSCLOCKID, &clock as *const libc::c_int) } < 0 {
+        return Err(format!("EVIOCSCLOCKID: {}", errno()));
     }
-    if let Some(r) = dev.supported_relative_axes() {
-        b = b.with_relative_axes(r).map_err(err)?;
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(format!("O_NONBLOCK: {}", errno()));
     }
-    if let Some(m) = dev.misc_properties() {
-        b = b.with_msc(m).map_err(err)?;
-    }
-    let props: AttributeSet<PropType> = dev.properties().iter().collect();
-    b = b.with_properties(&props).map_err(err)?;
-    let mut vd = b.build().map_err(|e| format!("uinput create: {e}"))?;
+    let mut clone = clone_of(&dev, &format!("agogica {name}")).map_err(|e| format!("uinput: {e}"))?;
 
-    dev.grab().map_err(|e| format!("grab {path}: {e}"))?;
-    eprintln!("grabbed {path}, serving as \"agogica {name}\" ({source:?} settings)");
-
-    let inotify = watch_run_dir();
-    let mut acc = Accelerator::new();
-    let mut frame: Vec<InputEvent> = Vec::new();
-    let mut dropping = false;
-    let mut clone_keys_down: AttributeSet<KeyCode> = AttributeSet::new();
-
+    // An error of the device: ENODEV is how its unplugging shows.
+    let gone = |what: &str, e: io::Error| match e.raw_os_error() {
+        Some(libc::ENODEV) => {
+            eprintln!("device is gone, exiting");
+            Ok(())
+        }
+        _ => Err(format!("{what}: {e}")),
+    };
+    let mut core = Core::default();
+    let mut grabbed = false;
     loop {
+        if !grabbed {
+            grabbed = match grab_if_idle(&mut dev) {
+                Ok(grabbed) => grabbed,
+                Err(e) => return gone(&format!("grab {path}"), e),
+            };
+            if grabbed {
+                eprintln!("grabbed {path}, serving as \"agogica {name}\" ({:?} settings)", current.source);
+            }
+        }
         let mut fds = [
             libc::pollfd { fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd {
-                fd: inotify.as_ref().map_or(-1, |f| f.as_raw_fd()),
-                events: libc::POLLIN,
-                revents: 0,
-            },
+            libc::pollfd { fd: inotify.as_raw_fd(), events: libc::POLLIN, revents: 0 },
         ];
         if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
             let e = errno();
@@ -149,122 +224,103 @@ pub fn run(name: &str, devnode: &str) -> Result<(), String> {
             }
             return Err(format!("poll: {e}"));
         }
-        if fds[1].revents & libc::POLLIN != 0 {
-            if let Some(f) = &inotify {
-                drain(f);
-            }
+        if fds[1].revents != 0 {
+            drain(&inotify);
+            watch(&inotify);
             match config::effective(name) {
-                Ok((s, src)) => {
-                    if s != current || src != source {
-                        eprintln!("settings reloaded ({src:?})");
+                Ok(next) => {
+                    if let Some(why) = next.ignored.as_ref().filter(|_| next.ignored != current.ignored) {
+                        eprintln!("override ignored: {why}");
                     }
-                    transform = PointerTransform::from(&s.pointer);
-                    current = s;
-                    source = src;
+                    if (&next.settings, next.source) != (&current.settings, current.source) {
+                        eprintln!("settings reloaded ({:?})", next.source);
+                    }
+                    transform = PointerTransform::from(&next.settings.pointer);
+                    current = next;
                 }
                 Err(e) => eprintln!("keeping current settings: {e}"),
             }
         }
         if fds[0].revents & libc::POLLIN != 0 {
             let events: Vec<InputEvent> = match dev.fetch_events() {
-                Ok(it) => it.collect(),
+                Ok(events) => events.collect(),
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(e) if e.raw_os_error() == Some(libc::ENODEV) => return gone(),
-                Err(e) => return Err(format!("read: {e}")),
+                Err(e) => return gone("read", e),
             };
-            for ev in events {
-                if ev.event_type() == EventType::SYNCHRONIZATION {
-                    if ev.code() == SynchronizationCode::SYN_DROPPED.0 {
-                        frame.clear();
-                        acc.reset_timing();
-                        dropping = true;
-                    } else if ev.code() == SynchronizationCode::SYN_REPORT.0 {
-                        if dropping {
-                            dropping = false;
-                            resync_keys(&dev, &mut vd, &mut clone_keys_down)
-                                .map_err(|e| format!("key resync: {e}"))?;
-                        } else {
-                            for k in frame.iter().filter(|e| e.event_type() == EventType::KEY) {
-                                if k.value() == 0 {
-                                    clone_keys_down.remove(KeyCode(k.code()));
-                                } else {
-                                    clone_keys_down.insert(KeyCode(k.code()));
-                                }
-                            }
-                            let t = ev
-                                .timestamp()
-                                .duration_since(UNIX_EPOCH)
-                                .map_or(0, |d| d.as_micros() as u64);
-                            flush(&mut vd, &mut acc, &transform, t, &frame)
-                                .map_err(|e| format!("uinput write: {e}"))?;
-                        }
-                        frame.clear();
-                    }
-                } else if !dropping {
-                    frame.push(ev);
-                }
+            // Until the grab, others read these events from the device itself.
+            if !grabbed {
+                continue;
             }
-        } else if fds[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-            return gone();
+            let frames = match core.feed(&transform, events, || dev.get_key_state()) {
+                Ok(frames) => frames,
+                Err(e) => return gone("key state", e),
+            };
+            for frame in frames {
+                clone.emit(&frame).map_err(|e| format!("uinput write: {e}"))?;
+            }
+        } else if fds[0].revents != 0 {
+            return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
         }
     }
 }
 
-/// Events lost in a drop may include key changes: send the clone what differs from the
-/// device's key state now.
-fn resync_keys(
-    dev: &RawDevice,
-    vd: &mut VirtualDevice,
-    clone_keys_down: &mut AttributeSet<KeyCode>,
-) -> io::Result<()> {
-    let now = dev.get_key_state()?;
-    let out: Vec<InputEvent> = dev
-        .supported_keys()
-        .into_iter()
-        .flat_map(|keys| keys.iter())
-        .filter(|&k| now.contains(k) != clone_keys_down.contains(k))
-        .map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(k) as i32))
-        .collect();
-    *clone_keys_down = now;
-    if out.is_empty() {
-        return Ok(());
-    }
-    vd.emit(&out)
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::curve::PointerConfig;
 
-fn gone() -> Result<(), String> {
-    eprintln!("device is gone, exiting");
-    Ok(())
-}
+    const SYN: (EventType, u16) = (EventType::SYNCHRONIZATION, SynchronizationCode::SYN_REPORT.0);
+    const DROPPED: (EventType, u16) = (EventType::SYNCHRONIZATION, SynchronizationCode::SYN_DROPPED.0);
+    const LEFT: (EventType, u16) = (EventType::KEY, KeyCode::BTN_LEFT.0);
+    const RIGHT: (EventType, u16) = (EventType::KEY, KeyCode::BTN_RIGHT.0);
+    const X: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_X.0);
+    const WHEEL: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_WHEEL.0);
 
-fn flush(
-    vd: &mut VirtualDevice,
-    acc: &mut Accelerator,
-    transform: &PointerTransform,
-    t_us: u64,
-    frame: &[InputEvent],
-) -> io::Result<()> {
-    let (mut dx, mut dy) = (0i32, 0i32);
-    let mut out: Vec<InputEvent> = Vec::with_capacity(frame.len() + 2);
-    for ev in frame {
-        if ev.event_type() == EventType::RELATIVE && ev.code() == RelativeAxisCode::REL_X.0 {
-            dx = dx.saturating_add(ev.value());
-        } else if ev.event_type() == EventType::RELATIVE && ev.code() == RelativeAxisCode::REL_Y.0 {
-            dy = dy.saturating_add(ev.value());
-        } else {
-            out.push(*ev);
-        }
-    }
-    let (ox, oy) = acc.frame(transform, t_us, dx, dy);
-    if ox != 0 {
-        out.push(InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_X.0, ox));
-    }
-    if oy != 0 {
-        out.push(InputEvent::new(EventType::RELATIVE.0, RelativeAxisCode::REL_Y.0, oy));
-    }
-    if out.is_empty() {
-        return Ok(());
-    }
-    vd.emit(&out)
-}
+    type Event = ((EventType, u16), i32);
 
+    /// Feeds one read to a core that doubles the motion, with `held` as the device's
+    /// keys, and gives the frames it returns.
+    fn feed(core: &mut Core, read: &[Event], held: &[KeyCode]) -> Vec<Vec<Event>> {
+        let double = PointerTransform::from(&PointerConfig { sens: 2.0, ..PointerConfig::FLAT });
+        // With a time, as the kernel's events have.
+        let events = read.iter().map(|&((ty, code), value)| InputEvent::new_now(ty.0, code, value));
+        let frames = core.feed(&double, events, || Ok(held.iter().collect())).unwrap();
+        let plain = |ev: &InputEvent| {
+            assert_eq!(*ev, InputEvent::new(ev.event_type().0, ev.code(), ev.value()), "carries a time");
+            ((ev.event_type(), ev.code()), ev.value())
+        };
+        frames.iter().map(|frame| frame.iter().map(&plain).collect()).collect()
+    }
+
+    #[test]
+    fn a_frame_passes_with_its_motion_curved_and_no_times() {
+        let mut core = Core::default();
+        let frames = feed(&mut core, &[(X, 3), (LEFT, 1), (WHEEL, -1), (SYN, 0), (SYN, 0), (X, -1)], &[]);
+        assert_eq!(frames, [[(LEFT, 1), (WHEEL, -1), (X, 6)]]);
+        // What a read ends in the middle of goes on in the next.
+        assert_eq!(feed(&mut core, &[(X, -1), (SYN, 0)], &[]), [[(X, -4)]]);
+    }
+
+    #[test]
+    fn after_a_drop_the_clone_holds_the_keys_the_device_holds() {
+        // Released while events were lost, and what was already read is older than that.
+        let mut core = Core::default();
+        let read = [(LEFT, 1), (SYN, 0), (X, 1), (DROPPED, 0), (LEFT, 0), (SYN, 0), (LEFT, 1), (SYN, 0)];
+        assert_eq!(feed(&mut core, &read, &[]), [[(LEFT, 1)], [(LEFT, 0)]]);
+        // The other way round, with a second key that did not change.
+        let mut core = Core::default();
+        feed(&mut core, &[(RIGHT, 1), (SYN, 0)], &[]);
+        let read = [(DROPPED, 0), (LEFT, 1), (SYN, 0), (LEFT, 0), (SYN, 0)];
+        assert_eq!(feed(&mut core, &read, &[KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT]), [[(LEFT, 1)]]);
+        assert!(feed(&mut core, &[(DROPPED, 0)], &[KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT]).is_empty());
+        assert_eq!(feed(&mut core, &[(DROPPED, 0)], &[]), [[(LEFT, 0), (RIGHT, 0)]]);
+    }
+
+    #[test]
+    fn after_a_drop_the_next_keys_count_and_the_cut_frame_does_not() {
+        let mut core = Core::default();
+        feed(&mut core, &[(DROPPED, 0)], &[]);
+        assert_eq!(feed(&mut core, &[(X, 5), (LEFT, 1), (SYN, 0), (X, 5), (SYN, 0)], &[]), [[(LEFT, 1)], [(X, 10)]]);
+        assert_eq!(feed(&mut core, &[(DROPPED, 0)], &[]), [[(LEFT, 0)]]);
+    }
+}
