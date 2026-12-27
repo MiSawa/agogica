@@ -228,13 +228,28 @@ in
   config = lib.mkIf cfg.enable {
     assertions =
       lib.mapAttrsToList (name: _: {
-        assertion = builtins.match "[A-Za-z0-9_][A-Za-z0-9_-]*" name != null;
-        message = "services.agogica.devices.${name}: the name may only have letters, digits, - and _, and may not start with -.";
+        # agogica refuses other names, and the instance would fail on every start.
+        assertion = builtins.match "[A-Za-z0-9_][A-Za-z0-9_-]{0,63}" name != null;
+        message = "services.agogica.devices.${name}: the name may only have letters, digits, - and _, may not start with -, and may not be longer than 64 characters.";
       }) cfg.devices
+      # Each entry gets a udev rule, and the last rule that matches names the device.
+      ++ lib.mapAttrsToList (id: names: {
+        assertion = lib.length names == 1;
+        message = "services.agogica.devices: ${lib.concatStringsSep " and " names} have the same vendor and product, ${id}.";
+      }) (
+        lib.groupBy (name: with cfg.devices.${name}; lib.toLower "${vendor}:${product}") (
+          lib.attrNames cfg.devices
+        )
+      )
       ++ [
         {
           assertion = !(cfg.devices ? default);
           message = "services.agogica.devices.default: the name is reserved, use services.agogica.default.";
+        }
+        {
+          # tmpfiles does not create /run/agogica for a group that does not exist.
+          assertion = config.users.groups ? ${cfg.overrideGroup};
+          message = "services.agogica.overrideGroup: ${cfg.overrideGroup} is not a group of users.groups.";
         }
       ];
 
