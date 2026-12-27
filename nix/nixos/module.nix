@@ -20,40 +20,47 @@ let
   pointerType = lib.types.submodule {
     options = {
       mode = lib.mkOption {
-        type = lib.types.enum [
-          "linear"
-          "lut"
-        ];
-        default = "linear";
+        type = lib.types.nullOr (
+          lib.types.enum [
+            "linear"
+            "lut"
+          ]
+        );
+        default = null;
         description = ''
+          Unset is no acceleration, and the keys of a curve may not be set.
           `linear`: Raw Accel "Linear" in gain mode. The gain (slope of output speed) is 1
           up to `offset`, then rises by `2 * accel` per count/ms, up to `cap`.
           `accel = 0` is no acceleration. `accel` and `offset` must be set.
           `lut`: output speeds at 0, `step`, 2 * `step`, ... joined by straight lines.
           `step` and `points` must be set.
-          Speeds are counts per millisecond; the output is scaled by `sens`. A key that must
-          be set and is not, or a key of the other mode, fails the build.
+          Speeds are counts per millisecond, after `calib`; the output is scaled by `sens`.
+          A key that must be set and is not, or a key of another mode, fails the build.
         '';
       };
-      sens = lib.mkOption {
-        type = lib.types.number;
-        default = 1.0;
-        description = "Output scale, applied after the curve.";
-      };
+      sens = number ''
+        Output scale: the preference on screen. Applied after the curve, so it does not
+        change the speed the curve reads. Unset is 1.
+      '';
       sens_x = number "Extra output scale for the horizontal axis, on top of `sens`. Unset is 1.";
       sens_y = number "Extra output scale for the vertical axis, on top of `sens`. Unset is 1.";
-      domain_x = number ''
-        Weight of horizontal motion, once turned by `angle_x` and `angle_y`, when measuring
-        the speed the curve reads (Raw Accel's Domain), e.g. to even out axes of different
-        resolution. Does not scale the motion.
-        Unset is 1.
+      calib = number ''
+        Calibration: brings the device's counts to units that the user feels as equal on
+        both axes. Applied before the curve, once the motion is turned by `angle_x` and
+        `angle_y`: it scales the motion, and the curve reads the speed of the result.
+        `calib` alone, or the same value on both axes, normalises the DPI, so that the
+        settings of a curve can be reused across devices. Unset is 1.
       '';
-      domain_y = number "Like `domain_x`, for the vertical axis.";
+      calib_x = number ''
+        Extra calibration for the horizontal axis, on top of `calib`, for a device whose
+        axes are different physical motions, such as a roller mouse. Unset is 1.
+      '';
+      calib_y = number "Like `calib_x`, for the vertical axis.";
       angle_x = number ''
         Degrees to turn the direction of horizontal counts, clockwise on screen, from -180
         to 180. It is the correction: when rolling the ball sideways drifts the cursor 10
         degrees clockwise, set -10. Applied first: the curve reads the speed of the corrected
-        motion, and `domain_x`/`domain_y` and `sens_x`/`sens_y` act on the corrected axes.
+        motion, and `calib_x`/`calib_y` and `sens_x`/`sens_y` act on the corrected axes.
         Must be within 45 degrees of `angle_y`; the same value in both is a plain rotation.
         Unset is 0.
       '';
@@ -70,15 +77,11 @@ let
     };
   };
 
-  pointerOption =
-    option:
-    lib.mkOption {
-      type = pointerType;
-      # Left out, a submodule option would take its empty value, which has no curve.
-      default = throw "services.agogica.${option}.pointer: not set";
-      defaultText = lib.literalMD "none, must be set";
-      description = "How motion moves the cursor. `agogica show <name> --format nix` prints the settings in force to paste here.";
-    };
+  pointerOption = lib.mkOption {
+    type = pointerType;
+    default = { };
+    description = "How motion moves the cursor. Unset passes it through unchanged. `agogica show <name> --format nix` prints the settings in force to paste here.";
+  };
 
   settingsFile =
     name: dev:
@@ -191,7 +194,7 @@ in
       '';
     };
     default = lib.mkOption {
-      type = lib.types.nullOr (lib.types.submodule { options.pointer = pointerOption "default"; });
+      type = lib.types.nullOr (lib.types.submodule { options.pointer = pointerOption; });
       default = null;
       description = ''
         The settings for every relative pointer that no entry of `devices` matches, except
@@ -205,24 +208,21 @@ in
       default = { };
       description = "Pointers to give a curve, by name. The virtual device is called \"agogica <name>\".";
       type = lib.types.attrsOf (
-        lib.types.submodule (
-          { name, ... }:
-          {
-            options = {
-              vendor = lib.mkOption {
-                type = hex4;
-                example = "0782";
-                description = "USB/Bluetooth vendor id, 4 hex digits (udevadm info -a: ATTRS{id/vendor}).";
-              };
-              product = lib.mkOption {
-                type = hex4;
-                example = "001b";
-                description = "Product id, 4 hex digits (ATTRS{id/product}).";
-              };
-              pointer = pointerOption "devices.${name}";
+        lib.types.submodule {
+          options = {
+            vendor = lib.mkOption {
+              type = hex4;
+              example = "0782";
+              description = "USB/Bluetooth vendor id, 4 hex digits (udevadm info -a: ATTRS{id/vendor}).";
             };
-          }
-        )
+            product = lib.mkOption {
+              type = hex4;
+              example = "001b";
+              description = "Product id, 4 hex digits (ATTRS{id/product}).";
+            };
+            pointer = pointerOption;
+          };
+        }
       );
     };
   };

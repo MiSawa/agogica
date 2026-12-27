@@ -1,6 +1,5 @@
-# What must fail at evaluation. Settings without pointer, which would otherwise fail later,
-# in `agogica check` at build; that must not keep the options from being documented. And
-# the settings that the module's assertions refuse.
+# What must evaluate: settings with and without pointer, and the options' documentation.
+# And what must not: the settings that the module's assertions refuse.
 {
   lib,
   nixos,
@@ -42,7 +41,7 @@ let
     lib.assertMsg (
       lib.length messages == 1 && lib.hasInfix part (lib.head messages)
     ) "expected one refusal with \"${part}\", got: ${lib.concatStringsSep " | " messages}";
-  pointer.accel = 0.5;
+  pointer.sens = 0.5;
   device = vendor: product: { inherit vendor product pointer; };
   docs = nixosOptionsDoc {
     options = { inherit ((nixos ../nixos/module.nix).options.services) agogica; };
@@ -51,17 +50,15 @@ in
 assert lib.assertMsg (evaluates "x" {
   devices.x = device "0001" "0002";
 }) "a device with pointer does not evaluate";
-assert lib.assertMsg (
-  !evaluates "x" {
-    devices.x = removeAttrs (device "0001" "0002") [ "pointer" ];
-  }
-) "a device without pointer evaluates";
+assert lib.assertMsg (evaluates "x" {
+  devices.x = removeAttrs (device "0001" "0002") [ "pointer" ];
+}) "a device without pointer does not evaluate";
 assert lib.assertMsg (evaluates "default" {
   default = { inherit pointer; };
 }) "a default with pointer does not evaluate";
-assert lib.assertMsg (
-  !evaluates "default" { default = { }; }
-) "a default without pointer evaluates";
+assert lib.assertMsg (evaluates "default" {
+  default = { };
+}) "a default without pointer does not evaluate";
 assert lib.assertMsg (
   refusals {
     devices = {

@@ -29,11 +29,7 @@ testers.runNixOSTest {
             cap = 10.0;
           };
         };
-        default.pointer = {
-          sens = 0.5;
-          accel = 0.0;
-          offset = 0.0;
-        };
+        default.pointer.sens = 0.5;
       };
       specialisation = {
         sens.configuration.services.agogica.devices.test.pointer.sens = lib.mkForce 0.3;

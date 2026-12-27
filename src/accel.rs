@@ -4,31 +4,36 @@ pub const MIN_DT_MS: f64 = 0.1;
 pub const MAX_DT_MS: f64 = 100.0;
 
 /// What a frame needs of a `PointerConfig`, worked out once, so that a frame costs no sin or cos.
-/// Both matrices turn each axis first, and are in row order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PointerTransform {
-    /// Then weighs each axis by `domain_x` and `domain_y`, for the speed the curve reads.
-    speed: [f64; 4],
-    /// Then applies `sens`, `sens_x` and `sens_y`, for the motion.
-    motion: [f64; 4],
+    /// Turns each axis, then scales it by its calibration: in row order.
+    calibrate: [f64; 4],
+    /// `sens * sens_x` and `sens * sens_y`.
+    sens: (f64, f64),
     curve: Curve,
 }
 
 impl From<&PointerConfig> for PointerTransform {
     fn from(c: &PointerConfig) -> Self {
         let (ax, ay) = (c.angle_x.to_radians(), c.angle_y.to_radians());
-        let turn_then_scale =
-            |x: f64, y: f64| [x * ax.cos(), -x * ay.sin(), y * ax.sin(), y * ay.cos()];
+        let (x, y) = (c.calib * c.calib_x, c.calib * c.calib_y);
         PointerTransform {
-            speed: turn_then_scale(c.domain_x, c.domain_y),
-            motion: turn_then_scale(c.sens * c.sens_x, c.sens * c.sens_y),
+            calibrate: [x * ax.cos(), -x * ay.sin(), y * ax.sin(), y * ay.cos()],
+            sens: (c.sens * c.sens_x, c.sens * c.sens_y),
             curve: c.curve.clone(),
         }
     }
 }
 
-fn apply([xx, xy, yx, yy]: [f64; 4], x: f64, y: f64) -> (f64, f64) {
-    (xx * x + xy * y, yx * x + yy * y)
+impl PointerTransform {
+    /// What the motion `(dx, dy)` over `dt` ms becomes, before rounding. The calibrated
+    /// motion is both what the curve reads the speed of and what it multiplies.
+    fn motion(&self, dt: f64, dx: f64, dy: f64) -> (f64, f64) {
+        let [xx, xy, yx, yy] = self.calibrate;
+        let (ux, uy) = (xx * dx + xy * dy, yx * dx + yy * dy);
+        let m = self.curve.multiplier(ux.hypot(uy) / dt);
+        (self.sens.0 * ux * m, self.sens.1 * uy * m)
+    }
 }
 
 /// What one frame leaves for the next: when it was, and what rounding cut off.
@@ -53,11 +58,8 @@ impl Accelerator {
             Some(last) => (t_us.saturating_sub(last) as f64 / 1000.0).clamp(MIN_DT_MS, MAX_DT_MS),
         };
         self.last_us = Some(t_us);
-        let (fx, fy) = (dx as f64, dy as f64);
-        let (wx, wy) = apply(t.speed, fx, fy);
-        let m = t.curve.multiplier(wx.hypot(wy) / dt);
-        let (mx, my) = apply(t.motion, fx, fy);
-        let exact = (mx * m + self.carry.0, my * m + self.carry.1);
+        let (x, y) = t.motion(dt, dx as f64, dy as f64);
+        let exact = (x + self.carry.0, y + self.carry.1);
         let out = (exact.0.round(), exact.1.round());
         self.carry = (exact.0 - out.0, exact.1 - out.1);
         (out.0 as i32, out.1 as i32)
@@ -196,34 +198,171 @@ mod tests {
     }
 
     #[test]
-    fn domain_weighs_the_turned_axes() {
+    fn calibration_scales_the_turned_axes() {
         let s = || PointerConfig {
-            domain_y: 0.01,
+            calib_y: 0.5,
             angle_x: 90.0,
             angle_y: 90.0,
             ..capped()
         };
-        // Turned onto x, which counts in full.
+        // Turned onto x, which counts in full: 10 counts/ms.
         assert_eq!(after_1ms(s(), (0, 10)), (-19, 0));
-        // Turned onto y, which hardly counts: too slow to accelerate
-        assert_eq!(after_1ms(s(), (10, 0)), (0, 10));
+        // Turned onto y, which counts half: 5 counts/ms, which the curve takes to 8.75.
+        assert_eq!(after_1ms(s(), (10, 0)), (0, 9));
+    }
+
+    /// A stream of numbers in [0, 1) that is the same on every run.
+    fn random(seed: u64) -> impl FnMut() -> f64 {
+        let mut state = seed;
+        move || {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        }
+    }
+
+    fn random_curve(r: &mut impl FnMut() -> f64) -> Curve {
+        match (r() * 3.0) as u32 {
+            0 => Curve::Identity,
+            1 => Curve::Linear {
+                accel: r() * 2.0,
+                offset: r() * 5.0,
+                cap: (r() < 0.5).then(|| 1.0 + r() * 10.0),
+            },
+            _ => {
+                let mut points = vec![0.0];
+                for _ in 0..1 + (r() * 6.0) as usize {
+                    points.push(points[points.len() - 1] + r() * 8.0);
+                }
+                let step = 0.2 + r() * 5.0;
+                Curve::Lut { step, points }
+            }
+        }
+    }
+
+    /// The matrix of the angles alone, in row order.
+    fn turn(c: &PointerConfig) -> [f64; 4] {
+        let (ax, ay) = (c.angle_x.to_radians(), c.angle_y.to_radians());
+        [ax.cos(), -ay.sin(), ax.sin(), ay.cos()]
     }
 
     #[test]
-    fn domain_weights_change_the_speed_but_not_the_motion() {
-        let slow_y = || PointerConfig {
-            domain_y: 0.01,
-            ..capped()
+    fn without_calibration_the_output_is_that_of_a_speed_and_a_motion_matrix() {
+        let r = &mut random(1);
+        for _ in 0..2000 {
+            let angle_x = r() * 360.0 - 180.0;
+            let c = PointerConfig {
+                sens: 0.05 + r() * 4.0,
+                sens_x: 0.2 + r() * 3.0,
+                sens_y: 0.2 + r() * 3.0,
+                angle_x,
+                angle_y: (angle_x + r() * 90.0 - 45.0).clamp(-180.0, 180.0),
+                curve: random_curve(r),
+                ..FLAT
+            };
+            // The other way to compute it: the speed from W = R, the motion from
+            // M = sens S R, each a matrix applied to the counts.
+            let [xx, xy, yx, yy] = turn(&c);
+            let (kx, ky) = (c.sens * c.sens_x, c.sens * c.sens_y);
+            let m = [kx * xx, kx * xy, ky * yx, ky * yy];
+            let mut carry = (0.0, 0.0);
+            let mut reference = |dt: f64, dx: i32, dy: i32| {
+                let (fx, fy) = (dx as f64, dy as f64);
+                let (wx, wy) = (xx * fx + xy * fy, yx * fx + yy * fy);
+                let gain = c.curve.multiplier(wx.hypot(wy) / dt);
+                let (mx, my) = (m[0] * fx + m[1] * fy, m[2] * fx + m[3] * fy);
+                let exact: (f64, f64) = (mx * gain + carry.0, my * gain + carry.1);
+                let out = (exact.0.round(), exact.1.round());
+                carry = (exact.0 - out.0, exact.1 - out.1);
+                (out.0 as i32, out.1 as i32)
+            };
+            let t = transform(c.clone());
+            let mut a = Accelerator::default();
+            let (mut t_us, mut dt) = (1_000_000, MAX_DT_MS);
+            for _ in 0..50 {
+                // Never (0, 0), which is no frame.
+                let (dx, dy) = ((r() * 81.0) as i32 - 40, 1 + (r() * 40.0) as i32);
+                assert_eq!(a.frame(&t, t_us, dx, dy), reference(dt, dx, dy), "{c:?}");
+                let us = 100 + (r() * 20_000.0) as u64;
+                (t_us, dt) = (t_us + us, us as f64 / 1000.0);
+            }
+        }
+    }
+
+    #[test]
+    fn calibration_scales_the_motion_as_well_as_the_speed() {
+        let r = &mut random(2);
+        for _ in 0..2000 {
+            let c = PointerConfig {
+                sens: 0.05 + r() * 4.0,
+                sens_x: 0.2 + r() * 3.0,
+                sens_y: 0.2 + r() * 3.0,
+                calib: 0.1 + r() * 4.0,
+                calib_x: 0.1 + r() * 4.0,
+                calib_y: 0.1 + r() * 4.0,
+                angle_x: r() * 40.0 - 20.0,
+                angle_y: r() * 40.0 - 20.0,
+                curve: random_curve(r),
+            };
+            let (dt, dx, dy) = (0.1 + r() * 20.0, r() * 80.0 - 40.0, r() * 80.0 - 40.0);
+            // sens S W d f(v)/v, with W = D R.
+            let [xx, xy, yx, yy] = turn(&c);
+            let wx = c.calib * c.calib_x * (xx * dx + xy * dy);
+            let wy = c.calib * c.calib_y * (yx * dx + yy * dy);
+            let v = wx.hypot(wy) / dt;
+            let gain = c.curve.output_speed(v) / v;
+            let expected = (c.sens * c.sens_x * wx * gain, c.sens * c.sens_y * wy * gain);
+            let (x, y) = transform(c.clone()).motion(dt, dx, dy);
+            let tolerance = 1e-9 * (1.0 + expected.0.hypot(expected.1));
+            assert!(
+                (x - expected.0).abs() <= tolerance && (y - expected.1).abs() <= tolerance,
+                "{c:?}: ({x}, {y}) for {expected:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn with_equal_axis_factors_the_output_speed_is_sens_times_the_curve_in_every_direction() {
+        let c = PointerConfig {
+            calib: 0.5,
+            calib_x: 3.0,
+            calib_y: 0.25,
+            ..PointerConfig::linear(0.7, 1.0, 1.0, Some(2.0))
         };
-        assert_eq!(after_1ms(slow_y(), (0, 10)), (0, 10));
-        assert_eq!(after_1ms(slow_y(), (10, 0)), (19, 0));
-        // Were domain_x to scale the motion, the first would be (0, 0); were it ignored, (19, 0).
-        let slow_x = || PointerConfig {
-            domain_x: 0.01,
-            ..capped()
-        };
-        assert_eq!(after_1ms(slow_x(), (10, 0)), (10, 0));
-        assert_eq!(after_1ms(slow_x(), (0, 10)), (0, 19));
+        let speed = 0.7 * c.curve.output_speed(10.0);
+        let t = transform(c);
+        for degrees in (0..360).step_by(15) {
+            let (sin, cos) = (degrees as f64).to_radians().sin_cos();
+            // Counts that the calibration brings to 10 units in this direction: the same
+            // speed, 10 units/ms, from 6.67 counts on x and from 80 on y.
+            let (x, y) = t.motion(1.0, 10.0 * cos / 1.5, 10.0 * sin / 0.125);
+            assert!((x.hypot(y) - speed).abs() < 1e-9, "{degrees}: {x} {y}");
+            // And along the calibrated direction.
+            assert!((x - speed * cos).abs() < 1e-9 && (y - speed * sin).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn a_device_with_nothing_configured_passes_its_counts_through() {
+        let nothing = DeviceConfig::from_table(&toml::Table::new()).unwrap();
+        let t = transform(nothing.pointer);
+        let r = &mut random(3);
+        let mut frames: Vec<(i32, i32)> = (0..20_000)
+            .map(|_| ((r() * 4001.0) as i32 - 2000, (r() * 4001.0) as i32 - 2000))
+            .collect();
+        frames.extend([(i32::MAX, i32::MIN), (i32::MIN, 1), (0, -1), (1, 0)]);
+        let mut a = Accelerator::default();
+        let mut t_us = 0u64;
+        for (i, (dx, dy)) in frames.into_iter().enumerate() {
+            // Also no time at all between two frames, and a clock that runs backwards.
+            t_us = match i % 7 {
+                0 => t_us,
+                1 => t_us.saturating_sub(500),
+                _ => t_us + (r() * r() * 300_000.0) as u64,
+            };
+            assert_eq!(a.frame(&t, t_us, dx, dy), (dx, dy));
+        }
     }
 
     #[test]
@@ -309,9 +448,9 @@ mod tests {
             assert!(parse(src).is_err(), "accepted {src:?}");
         }
         for src in [
-            "mode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\ndomain_x=1e6\ndomain_y=1e6",
+            "mode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\ncalib=1e6\ncalib_x=1e6\ncalib_y=1e6",
             "mode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\nangle_x=20\nangle_y=-25",
-            "mode='lut'\nsens=1e6\nstep=1e-6\npoints=[0,1e6]\nsens_x=1e6\nsens_y=1e6\ndomain_x=1e6\ndomain_y=1e6",
+            "mode='lut'\nsens=1e6\nstep=1e-6\npoints=[0,1e6]\nsens_x=1e6\nsens_y=1e6\ncalib=1e6\ncalib_x=1e6\ncalib_y=1e6",
         ] {
             let s = transform(parse(src).unwrap().pointer);
             let mut a = Accelerator::default();

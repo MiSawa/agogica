@@ -102,15 +102,15 @@ pub fn curve(s: &PointerConfig, speeds: &[f64]) -> String {
         ));
     }
     out.push_str("  (speeds in counts/ms)\n");
-    if (s.domain_x, s.domain_y) != (1.0, 1.0) {
+    let (calib_x, calib_y) = (s.calib * s.calib_x, s.calib * s.calib_y);
+    if (calib_x, calib_y) != (1.0, 1.0) {
         out.push_str(&format!(
-            "  input speed weighs x by {} and y by {}\n",
-            s.domain_x, s.domain_y
+            "  before the curve, counts are multiplied by {calib_x} on x and {calib_y} on y: the input speed is that of the result\n"
         ));
     }
     if (s.sens_x, s.sens_y) != (1.0, 1.0) {
         out.push_str(&format!(
-            "  output multiplied by {} on x and {} on y\n",
+            "  after the curve, the output is multiplied by {} on x and {} on y\n",
             s.sens_x, s.sens_y
         ));
     }
@@ -151,8 +151,9 @@ mod tests {
 * pointer.sens      0.5  (configured: 0.12)
   pointer.sens_x    1.0
   pointer.sens_y    1.0
-  pointer.domain_x  1.0
-  pointer.domain_y  1.0
+  pointer.calib     1.0
+  pointer.calib_x   1.0
+  pointer.calib_y   1.0
   pointer.angle_x   0.0
   pointer.angle_y   0.0
   pointer.accel     0.6
@@ -173,6 +174,36 @@ mod tests {
         assert_eq!(
             show("test", &resolved(""), None, true),
             "test: no temporary changes\n"
+        );
+    }
+
+    #[test]
+    fn a_device_with_nothing_configured_shows_the_defaults_and_writes_none() {
+        let nothing = || DeviceConfig::from_table(&Table::new()).unwrap();
+        let r = Resolved::new(nothing(), Table::new()).unwrap();
+        assert_eq!(
+            show("test", &r, None, false),
+            "test: no temporary changes
+  pointer.sens      1.0
+  pointer.sens_x    1.0
+  pointer.sens_y    1.0
+  pointer.calib     1.0
+  pointer.calib_x   1.0
+  pointer.calib_y   1.0
+  pointer.angle_x   0.0
+  pointer.angle_y   0.0
+"
+        );
+        assert_eq!(show("test", &r, Some(Format::Toml), false), "[pointer]\n");
+        let linear = "mode = 'linear'\naccel = 1\noffset = 0";
+        let r = Resolved::new(nothing(), linear.parse().unwrap()).unwrap();
+        assert_eq!(
+            show("test", &r, None, true),
+            "test: 3 temporary changes, which `agogica reset test` drops
+* pointer.mode      \"linear\"  (configured: none)
+* pointer.accel     1.0  (configured: none)
+* pointer.offset    0.0  (configured: none)
+"
         );
     }
 
@@ -318,5 +349,26 @@ mod tests {
         assert_eq!(row(curve(&s, &[])), ["50", "54.222", "1.084"]);
         assert_eq!(curve(&s, &[50.0]).lines().count(), 3);
         assert_eq!(row(curve(&s, &[50.0])), ["50", "54.222", "1.084"]);
+        assert_eq!(
+            row(curve(&PointerConfig::FLAT, &[50.0])),
+            ["50", "50.000", "1.000"]
+        );
+    }
+
+    #[test]
+    fn the_curve_table_notes_what_acts_before_and_after_the_curve() {
+        let s = settings("calib=2\ncalib_y=0.25\nsens_x=3");
+        let notes: Vec<String> = curve(&s.pointer, &[1.0])
+            .lines()
+            .skip(3)
+            .map(String::from)
+            .collect();
+        assert_eq!(
+            notes,
+            [
+                "  before the curve, counts are multiplied by 2 on x and 0.5 on y: the input speed is that of the result",
+                "  after the curve, the output is multiplied by 3 on x and 1 on y",
+            ]
+        );
     }
 }

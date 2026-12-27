@@ -389,7 +389,12 @@ mod tests {
             &["--format", "--changed", "default", "mx-ergo"],
             &["mx-ergo"],
             &["pointer.angle_x=", "pointer.angle_y=", "pointer.accel="],
-            &["pointer.cap="],
+            &[
+                "pointer.calib=",
+                "pointer.calib_x=",
+                "pointer.calib_y=",
+                "pointer.cap=",
+            ],
             &["pointer.sens_x", "pointer.sens_y"],
             &all_keys.each_ref().map(String::as_str),
             &["toml", "nix"],

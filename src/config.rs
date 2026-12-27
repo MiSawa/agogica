@@ -16,12 +16,14 @@ const MAX_ANGLE_DIFFERENCE: f64 = 45.0;
 const MAX_NUMBER: f64 = 1e6;
 const MIN_STEP: f64 = 1e-6;
 /// Every key of `[pointer]`, in the order they are shown.
-pub const KEYS: [&str; 13] = [
-    "mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "angle_x", "angle_y", "accel",
-    "offset", "cap", "step", "points",
+pub const KEYS: [&str; 14] = [
+    "mode", "sens", "sens_x", "sens_y", "calib", "calib_x", "calib_y", "angle_x", "angle_y",
+    "accel", "offset", "cap", "step", "points",
 ];
 /// Those that belong to one mode.
 const CURVE_KEYS: [&str; 5] = ["accel", "offset", "cap", "step", "points"];
+/// Those that multiply, in the order of the fields.
+const FACTORS: [&str; 6] = ["sens", "sens_x", "sens_y", "calib", "calib_x", "calib_y"];
 
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -77,8 +79,9 @@ fn take(t: &mut Table, key: &str, default: Option<f64>) -> Result<f64, String> {
     }
 }
 
-fn positive(t: &mut Table, key: &str, default: Option<f64>) -> Result<f64, String> {
-    let x = take(t, key, default)?;
+/// A factor, 1 when it is left out.
+fn factor(t: &mut Table, key: &str) -> Result<f64, String> {
+    let x = take(t, key, Some(1.0))?;
     ensure(x > 0.0, key, "must be positive")?;
     Ok(x)
 }
@@ -97,19 +100,11 @@ impl PointerConfig {
     pub fn from_table(t: &Table) -> Result<PointerConfig, String> {
         let t = &mut t.clone();
         let mode = match t.remove("mode") {
-            Some(Value::String(s)) => s,
+            Some(Value::String(s)) => Some(s),
             Some(_) => return Err("mode: expected a string".into()),
-            None => return Err("mode: missing".into()),
+            None => None,
         };
-        let sens = positive(t, "sens", None)?;
-        let (sens_x, sens_y) = (
-            positive(t, "sens_x", Some(1.0))?,
-            positive(t, "sens_y", Some(1.0))?,
-        );
-        let (domain_x, domain_y) = (
-            positive(t, "domain_x", Some(1.0))?,
-            positive(t, "domain_y", Some(1.0))?,
-        );
+        let [sens, sens_x, sens_y, calib, calib_x, calib_y] = FACTORS.map(|key| factor(t, key));
         let (angle_x, angle_y) = (angle(t, "angle_x")?, angle(t, "angle_y")?);
         // The determinant of the matrix is cos(angle_x - angle_y), which also covers
         // pairs like 179 and -179 that are 2 degrees apart.
@@ -118,8 +113,9 @@ impl PointerConfig {
             "angle_x, angle_y",
             &format!("must be within {MAX_ANGLE_DIFFERENCE} degrees of each other"),
         )?;
-        let curve = match mode.as_str() {
-            "linear" => {
+        let curve = match mode.as_deref() {
+            None => Curve::Identity,
+            Some("linear") => {
                 let accel = take(t, "accel", None)?;
                 ensure(accel >= 0.0, "accel", "must not be negative")?;
                 let offset = take(t, "offset", None)?;
@@ -132,7 +128,7 @@ impl PointerConfig {
                 )?;
                 Curve::Linear { accel, offset, cap }
             }
-            "lut" => {
+            Some("lut") => {
                 let step = take(t, "step", None)?;
                 ensure(
                     step >= MIN_STEP,
@@ -157,35 +153,34 @@ impl PointerConfig {
                 )?;
                 Curve::Lut { step, points }
             }
-            other => return Err(format!("mode: unknown mode {other:?} (linear or lut)")),
+            Some(other) => return Err(format!("mode: unknown mode {other:?} (linear or lut)")),
         };
         if let Some(k) = t.keys().next() {
-            return Err(format!("{k:?}: unknown key for mode {mode}"));
+            return Err(match mode {
+                Some(mode) => format!("{k:?}: unknown key for mode {mode}"),
+                None if CURVE_KEYS.contains(&k.as_str()) => format!("{k}: needs mode"),
+                None => format!("{k:?}: unknown key"),
+            });
         }
         Ok(PointerConfig {
-            sens,
-            sens_x,
-            sens_y,
-            domain_x,
-            domain_y,
+            sens: sens?,
+            sens_x: sens_x?,
+            sens_y: sens_y?,
+            calib: calib?,
+            calib_x: calib_x?,
+            calib_y: calib_y?,
             angle_x,
             angle_y,
             curve,
         })
     }
 
-    /// As a settings file has them: the axis factors and angles only where they are not
-    /// the default.
+    /// As a settings file has them: the factors and angles only where they are not the
+    /// default.
     pub fn to_table(&self) -> Table {
         let mut t = self.full_table();
-        for (key, default) in [
-            ("sens_x", 1.0),
-            ("sens_y", 1.0),
-            ("domain_x", 1.0),
-            ("domain_y", 1.0),
-            ("angle_x", 0.0),
-            ("angle_y", 0.0),
-        ] {
+        let defaults = FACTORS.map(|key| (key, 1.0)).into_iter();
+        for (key, default) in defaults.chain([("angle_x", 0.0), ("angle_y", 0.0)]) {
             if t[key].as_float() == Some(default) {
                 t.remove(key);
             }
@@ -200,8 +195,9 @@ impl PointerConfig {
             ("sens", self.sens),
             ("sens_x", self.sens_x),
             ("sens_y", self.sens_y),
-            ("domain_x", self.domain_x),
-            ("domain_y", self.domain_y),
+            ("calib", self.calib),
+            ("calib_x", self.calib_x),
+            ("calib_y", self.calib_y),
             ("angle_x", self.angle_x),
             ("angle_y", self.angle_y),
         ] {
@@ -209,6 +205,7 @@ impl PointerConfig {
         }
         let mut put = |key: &str, v: Value| t.insert(key.into(), v);
         match &self.curve {
+            Curve::Identity => {}
             Curve::Linear { accel, offset, cap } => {
                 put("mode", "linear".into());
                 put("accel", (*accel).into());
@@ -230,7 +227,8 @@ impl PointerConfig {
     }
 }
 
-/// One device's settings file, a table for each part.
+/// One device's settings file, a table for each part. A part that is left out is as an
+/// empty table: every key at its default, which for `[pointer]` changes nothing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeviceConfig {
     pub pointer: PointerConfig,
@@ -242,12 +240,11 @@ impl DeviceConfig {
             return Err(format!("{k:?}: unknown key outside [pointer]"));
         }
         let pointer = match t.get("pointer") {
-            Some(Value::Table(p)) => {
-                PointerConfig::from_table(p).map_err(|e| format!("pointer.{e}"))?
-            }
+            Some(Value::Table(p)) => PointerConfig::from_table(p),
             Some(_) => return Err("pointer: expected a table".into()),
-            None => return Err("pointer: missing".into()),
+            None => PointerConfig::from_table(&Table::new()),
         };
+        let pointer = pointer.map_err(|e| format!("pointer.{e}"))?;
         Ok(DeviceConfig { pointer })
     }
 }
@@ -301,10 +298,10 @@ pub struct Resolved {
     pub ignored: Option<String>,
 }
 
-/// Lays `over` on `under`. When it names another mode than `mode`, the one in force, the
-/// keys of that mode's curve go first.
-fn lay(under: &mut Table, mode: &Value, over: Table) {
-    if over.get("mode").is_some_and(|m| m != mode) {
+/// Lays `over` on `under`. When it names another mode than `mode`, the one in force if
+/// there is one, the keys of that mode's curve go first.
+fn lay(under: &mut Table, mode: Option<&Value>, over: Table) {
+    if over.get("mode").is_some_and(|m| Some(m) != mode) {
         under.retain(|key, _| !CURVE_KEYS.contains(&key));
     }
     under.extend(over);
@@ -313,8 +310,8 @@ fn lay(under: &mut Table, mode: &Value, over: Table) {
 impl Resolved {
     pub fn new(base: DeviceConfig, changes: Table) -> Result<Resolved, String> {
         let mut table = base.pointer.to_table();
-        let mode = table["mode"].clone();
-        lay(&mut table, &mode, changes.clone());
+        let mode = table.get("mode").cloned();
+        lay(&mut table, mode.as_ref(), changes.clone());
         let pointer = PointerConfig::from_table(&table).map_err(|e| format!("pointer.{e}"))?;
         Ok(Resolved {
             base,
@@ -417,7 +414,11 @@ pub fn assign(r: &Resolved, args: &[String]) -> Result<Resolved, String> {
         }
     }
     let mut changes = r.changes.clone();
-    lay(&mut changes, &r.settings.pointer.to_table()["mode"], given);
+    lay(
+        &mut changes,
+        r.settings.pointer.to_table().get("mode"),
+        given,
+    );
     Resolved::new(r.base.clone(), changes)
 }
 
@@ -518,6 +519,7 @@ mod tests {
         assert!(parse(ok).is_ok());
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,2,2,3]").is_ok());
         assert!(parse("mode='lut'\nsens=1e6\nstep=1e-6\npoints=[0,1e6]").is_ok());
+        assert!(parse("mode='linear'\naccel=0.1\noffset=1").is_ok());
         for bad in [
             "mode='linear'\nsens=nan\naccel=0.1\noffset=1",
             "mode='linear'\nsens=inf\naccel=0.1\noffset=1",
@@ -534,7 +536,8 @@ mod tests {
             "mode='linear'\nsens='1'\naccel=0.1\noffset=1",
             "sens=1\naccel=0.1\noffset=1",
             "mode='cubic'\nsens=1",
-            "mode='linear'\naccel=0.1\noffset=1",
+            "mode='linear'\nsens=1\naccel=0.1",
+            "mode='linear'\nsens=1\noffset=1",
             "mode='lut'\nsens=1\nstep=1\npoints=[1]",
             "mode='lut'\nsens=1\nstep=1\npoints=[]",
             "mode='lut'\nsens=1\nstep=0\npoints=[1,2]",
@@ -560,19 +563,26 @@ mod tests {
         let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\nsens_y=1.5").unwrap();
         assert_eq!((s.sens_x, s.sens_y), (1.0, 1.5));
         assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
-        let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\ndomain_x=0.5").unwrap();
-        assert_eq!((s.domain_x, s.domain_y), (0.5, 1.0));
+        let s = parse("mode='linear'\naccel=0\noffset=0\ncalib=2\ncalib_x=0.5").unwrap();
+        assert_eq!(
+            (s.sens, s.calib, s.calib_x, s.calib_y),
+            (1.0, 2.0, 0.5, 1.0)
+        );
+        assert_eq!(s.to_table().keys().len(), 5);
         assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
         for bad in [
+            "sens=0",
             "sens_x=0",
             "sens_y=-1",
             "sens_x=nan",
             "sens_y='2'",
-            "domain_x=0",
-            "domain_y=-1",
+            "calib=0",
+            "calib_x=0",
+            "calib_y=-1",
+            "domain_x=1",
         ] {
             assert!(
-                parse(&format!("mode='linear'\nsens=1\naccel=0\noffset=0\n{bad}")).is_err(),
+                parse(&format!("mode='linear'\naccel=0\noffset=0\n{bad}")).is_err(),
                 "{bad}"
             );
         }
@@ -616,6 +626,21 @@ mod tests {
     }
 
     #[test]
+    fn without_a_mode_there_is_no_curve_and_its_keys_are_refused() {
+        assert_eq!(parse("").unwrap(), PointerConfig::FLAT);
+        assert!(PointerConfig::FLAT.to_table().is_empty());
+        let s = parse("sens=0.5\ncalib_y=2").unwrap();
+        assert_eq!((s.sens, s.calib_y, &s.curve), (0.5, 2.0, &Curve::Identity));
+        assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
+        for key in CURVE_KEYS {
+            let value = if key == "points" { "[0, 1]" } else { "1" };
+            let e = parse(&format!("sens=0.5\n{key}={value}")).unwrap_err();
+            assert_eq!(e, format!("{key}: needs mode"));
+        }
+        assert_eq!(parse("bogus=1").unwrap_err(), "\"bogus\": unknown key");
+    }
+
+    #[test]
     fn table_round_trip() {
         for s in [
             PointerConfig::example_trackball(),
@@ -631,9 +656,12 @@ mod tests {
         let pointer = "[pointer]\nmode='linear'\nsens=1\naccel=0\noffset=0\n";
         let s = parse(pointer).unwrap();
         assert_eq!(parse(&file_text(s.pointer.to_table())).unwrap(), s);
+        assert_eq!(parse("").unwrap().pointer, PointerConfig::FLAT);
+        assert_eq!(parse("[pointer]").unwrap().pointer, PointerConfig::FLAT);
         for bad in [
-            "",
             "pointer=1",
+            "[pointer]\nmode='linear'",
+            "[pointer]\naccel=1",
             "mode='linear'\nsens=1\naccel=0\noffset=0",
             &format!("{pointer}[scroll]\nsens=1"),
         ] {
@@ -797,6 +825,44 @@ mod tests {
         assert_eq!(keys(&r), ["mode", "sens_y"]);
         assert_eq!(r.settings.pointer.curve, base().pointer.curve);
         assert!(assign(&configured(), &args(&["pointer.mode=lut"])).is_err());
+    }
+
+    #[test]
+    fn a_base_without_a_mode_takes_one_as_a_change_and_gives_it_back_on_reset() {
+        let flat = || resolved(DeviceConfig::from_table(&Table::new()).unwrap(), Ok(None));
+        let linear = ["pointer.mode=linear", "pointer.accel=1", "pointer.offset=2"];
+        let r = assign(&flat(), &args(&linear)).unwrap();
+        assert_eq!(
+            r.settings.pointer,
+            PointerConfig::linear(1.0, 1.0, 2.0, None)
+        );
+        assert_eq!(
+            resolved(
+                flat().base,
+                Ok(Some(file_text(r.changes.clone()).parse().unwrap()))
+            ),
+            r
+        );
+        let lut = assign(&r, &args(&LUT)).unwrap();
+        assert_eq!(keys(&lut), ["mode", "points", "step"]);
+        assert_eq!(
+            unassign(&r, &args(&["pointer.mode"])).unwrap_err(),
+            "pointer.mode cannot be reset alone: with it, reset the changed keys of its curve, pointer.accel pointer.offset"
+        );
+        let keys = linear.map(|a| a.split_once('=').unwrap().0);
+        assert_eq!(unassign(&r, &args(&keys)).unwrap(), flat());
+        for bad in [&["pointer.accel=1"][..], &["pointer.mode=linear"]] {
+            assert!(assign(&flat(), &args(bad)).is_err(), "{bad:?}");
+        }
+        let passed_over = resolved(
+            flat().base,
+            Ok(Some("[pointer]\naccel = 1".parse().unwrap())),
+        );
+        assert_eq!(
+            passed_over.ignored.as_deref(),
+            Some("pointer.accel: needs mode")
+        );
+        assert_eq!(passed_over.settings, flat().base);
     }
 
     #[test]

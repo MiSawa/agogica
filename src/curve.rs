@@ -5,8 +5,9 @@ pub struct PointerConfig {
     pub sens: f64,
     pub sens_x: f64,
     pub sens_y: f64,
-    pub domain_x: f64,
-    pub domain_y: f64,
+    pub calib: f64,
+    pub calib_x: f64,
+    pub calib_y: f64,
     /// Degrees, clockwise on screen (evdev y points down).
     pub angle_x: f64,
     pub angle_y: f64,
@@ -15,6 +16,8 @@ pub struct PointerConfig {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Curve {
+    /// No `mode`: the output speed is the input speed.
+    Identity,
     /// Raw Accel "Linear" in Gain mode: the gain (slope of output speed) rises from 1 at
     /// `offset` by `2 * accel` per count/ms, and stops at `cap` when set.
     Linear {
@@ -30,6 +33,7 @@ impl Curve {
     /// The output speed for the input speed `v`, both in counts/ms.
     pub fn output_speed(&self, v: f64) -> f64 {
         match self {
+            Curve::Identity => v,
             Curve::Linear { accel, offset, cap } => {
                 if v <= *offset {
                     return v;
@@ -67,8 +71,8 @@ impl Curve {
     pub fn multiplier(&self, v: f64) -> f64 {
         if v <= 0.0 {
             return match self {
-                Curve::Linear { .. } => 1.0,
                 Curve::Lut { step, points } => (points[1] - points[0]) / step,
+                _ => 1.0,
             };
         }
         self.output_speed(v) / v
@@ -77,20 +81,17 @@ impl Curve {
 
 #[cfg(test)]
 impl PointerConfig {
-    /// Changes nothing: the base that the tests alter.
+    /// Every key at its default, as without `[pointer]`: the base that the tests alter.
     pub const FLAT: PointerConfig = PointerConfig {
         sens: 1.0,
         sens_x: 1.0,
         sens_y: 1.0,
-        domain_x: 1.0,
-        domain_y: 1.0,
+        calib: 1.0,
+        calib_x: 1.0,
+        calib_y: 1.0,
         angle_x: 0.0,
         angle_y: 0.0,
-        curve: Curve::Linear {
-            accel: 0.0,
-            offset: 0.0,
-            cap: None,
-        },
+        curve: Curve::Identity,
     };
 
     pub fn linear(sens: f64, accel: f64, offset: f64, cap: Option<f64>) -> PointerConfig {
@@ -174,13 +175,22 @@ mod tests {
 
     #[test]
     fn zero_accel_is_the_identity_times_sens() {
-        let s = PointerConfig::FLAT;
-        for v in [0.01, 1.0, 50.0, 500.0] {
-            near(output_speed(&s, v), v, 1e-9);
-            near(multiplier(&s, v), 1.0, 1e-9);
+        for s in [
+            PointerConfig::linear(1.0, 0.0, 0.0, None),
+            PointerConfig::linear(1.0, 0.0, 1.0, Some(2.0)),
+        ] {
+            for v in [0.01, 1.0, 50.0, 500.0] {
+                near(output_speed(&s, v), v, 1e-9);
+                near(multiplier(&s, v), 1.0, 1e-9);
+            }
         }
-        let s = PointerConfig::linear(1.0, 0.0, 1.0, Some(2.0));
-        near(output_speed(&s, 100.0), 100.0, 1e-9);
+    }
+
+    #[test]
+    fn without_a_mode_the_multiplier_is_exactly_one() {
+        for v in [0.0, 1e-300, 0.1, 3.0, 1e12] {
+            assert_eq!(Curve::Identity.multiplier(v), 1.0);
+        }
     }
 
     #[test]
