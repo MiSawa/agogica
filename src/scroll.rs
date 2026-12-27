@@ -9,10 +9,23 @@ pub enum Mode {
     ScrollX,
     /// Scrolls up and down only, and drops the horizontal motion.
     ScrollY,
+    /// Scrolls on the axis that the motion takes, and on both while it takes neither.
+    ScrollSnap,
+    /// Scrolls sideways, and also up and down while the motion is at an angle.
+    ScrollSnapX,
+    /// Scrolls up and down, and also sideways while the motion is at an angle.
+    ScrollSnapY,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Scroll, Mode::ScrollX, Mode::ScrollY];
+    pub const ALL: [Mode; 6] = [
+        Mode::Scroll,
+        Mode::ScrollX,
+        Mode::ScrollY,
+        Mode::ScrollSnap,
+        Mode::ScrollSnapX,
+        Mode::ScrollSnapY,
+    ];
 
     /// As a binding names it.
     pub fn name(self) -> &'static str {
@@ -20,11 +33,26 @@ impl Mode {
             Mode::Scroll => "scroll",
             Mode::ScrollX => "scroll_x",
             Mode::ScrollY => "scroll_y",
+            Mode::ScrollSnap => "scroll_snap",
+            Mode::ScrollSnapX => "scroll_snap_x",
+            Mode::ScrollSnapY => "scroll_snap_y",
         }
     }
 
     pub fn from_name(name: &str) -> Option<Mode> {
         Self::ALL.into_iter().find(|mode| mode.name() == name)
+    }
+
+    /// The axis that it starts on, in the order of `WHEELS`, and whether it snaps.
+    fn axis(self) -> (Option<usize>, bool) {
+        match self {
+            Mode::Scroll => (None, false),
+            Mode::ScrollX => (Some(0), false),
+            Mode::ScrollY => (Some(1), false),
+            Mode::ScrollSnap => (None, true),
+            Mode::ScrollSnapX => (Some(0), true),
+            Mode::ScrollSnapY => (Some(1), true),
+        }
     }
 }
 
@@ -33,6 +61,14 @@ impl Mode {
 pub struct ScrollConfig {
     /// The calibrated counts that make one notch of a wheel.
     pub step: f64,
+    /// The calibrated counts over which a snap mode reads the direction of the motion:
+    /// what lies further back counts for little.
+    pub window: f64,
+    /// Degrees from an axis: motion that keeps closer to the axis than this snaps to it.
+    pub snap_angle: f64,
+    /// Degrees from an axis: motion that keeps further from the snapped axis than this
+    /// scrolls on both.
+    pub release_angle: f64,
     /// Without motion for this long, scrolling starts again as when the mode was entered.
     pub idle_ms: u32,
 }
@@ -41,6 +77,9 @@ impl ScrollConfig {
     /// Every key at its default, as without `[scroll]`.
     pub const DEFAULT: ScrollConfig = ScrollConfig {
         step: 15.0,
+        window: 60.0,
+        snap_angle: 15.0,
+        release_angle: 35.0,
         idle_ms: 300,
     };
 }
@@ -60,14 +99,101 @@ pub const WHEELS: [(RelativeAxisCode, RelativeAxisCode); 2] = [
     ),
 ];
 
+/// A snap mode counts the motion for the direction in steps of this part of `window`,
+/// each axis by itself, so that a jitter that cancels itself never counts.
+const QUANTA_IN_WINDOW: f64 = 16.0;
+/// A snap mode without an axis of its own decides after this part of `window`.
+const DECISIONS_IN_WINDOW: f64 = 4.0;
+
+/// The axes that a snap mode sends.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Sent {
+    /// The one with more of the motion so far, until there is enough of it to decide.
+    Undecided,
+    Only(usize),
+    Free,
+}
+
+/// What a snap mode knows of the direction of the motion since it started.
+#[derive(Debug)]
+struct Snap {
+    sent: Sent,
+    /// How far the motion went along each axis, in counts, where what is further back
+    /// than `window` has faded.
+    sums: [f64; 2],
+    /// The motion of each axis that does not make a step of the sums yet.
+    part: [f64; 2],
+    /// The path since the start, in the steps of the sums.
+    travel: f64,
+    /// The sine and cosine of `snap_angle` and of `release_angle`, as they were at the
+    /// start, so that a frame costs no sin or cos.
+    snap: (f64, f64),
+    release: (f64, f64),
+}
+
+impl Snap {
+    /// On `home` when the mode has one, as after a long way along it, so that the first
+    /// motion alone cannot release it.
+    fn start(c: &ScrollConfig, home: Option<usize>) -> Snap {
+        Snap {
+            sent: home.map_or(Sent::Undecided, Sent::Only),
+            sums: [0, 1].map(|i: usize| if home == Some(i) { c.window } else { 0.0 }),
+            part: [0.0; 2],
+            travel: 0.0,
+            snap: c.snap_angle.to_radians().sin_cos(),
+            release: c.release_angle.to_radians().sin_cos(),
+        }
+    }
+
+    /// Takes the motion `u` of one frame. Returns which axes are sent, and how much of
+    /// what the other axis holds back is left after this motion.
+    fn frame(&mut self, window: f64, home: Option<usize>, u: [f64; 2]) -> ([bool; 2], f64) {
+        let quantum = window / QUANTA_IN_WINDOW;
+        let moved = [0, 1].map(|i: usize| {
+            self.part[i] += u[i];
+            let whole = (self.part[i] / quantum).trunc() * quantum;
+            self.part[i] -= whole;
+            whole.abs()
+        });
+        let travel = moved[0] + moved[1];
+        let fade = (-travel / window).exp();
+        self.sums = [0, 1].map(|i: usize| self.sums[i] * fade + moved[i]);
+        self.travel += travel;
+        let lead = if self.sums[0] > self.sums[1] { 0 } else { 1 };
+        // Above zero when the motion is at more than the angle from the axis, and below
+        // when at less. Nothing is divided, so that no motion gives a NaN.
+        let past = |axis: usize, (sin, cos): (f64, f64)| {
+            self.sums[1 - axis] * cos - self.sums[axis] * sin
+        };
+        let to = home.unwrap_or(lead);
+        self.sent = match self.sent {
+            Sent::Undecided if self.travel < window / DECISIONS_IN_WINDOW => Sent::Undecided,
+            Sent::Undecided if past(lead, self.release) > 0.0 => Sent::Free,
+            Sent::Undecided => Sent::Only(lead),
+            Sent::Only(axis) if past(axis, self.release) > 0.0 => Sent::Free,
+            Sent::Free if past(to, self.snap) < 0.0 => Sent::Only(to),
+            same => same,
+        };
+        let sent = match self.sent {
+            Sent::Undecided => [lead == 0, lead == 1],
+            Sent::Only(axis) => [axis == 0, axis == 1],
+            Sent::Free => [true; 2],
+        };
+        (sent, fade)
+    }
+}
+
 /// What one frame of scrolling leaves for the next, for each axis in the order of `WHEELS`.
 #[derive(Debug, Default)]
 pub struct Scroll {
     last_us: Option<u64>,
-    /// The high-resolution units that are not sent yet: the fraction that was cut off.
+    /// The high-resolution units that are not sent yet: the fraction that was cut off,
+    /// and what a snap mode holds back of an axis that it does not send.
     rest: [f64; 2],
     /// The units sent that do not make a notch yet.
     in_notch: [i64; 2],
+    /// None until the first frame of a snap mode, which starts it as the mode says.
+    snap: Option<Snap>,
 }
 
 impl Scroll {
@@ -93,13 +219,26 @@ impl Scroll {
             self.reset();
         }
         self.last_us = Some(t_us);
+        let (home, snaps) = mode.axis();
+        let (sent, fade) = if snaps {
+            let snap = self.snap.get_or_insert_with(|| Snap::start(c, home));
+            let (sent, fade) = snap.frame(c.window, home, [ux, uy]);
+            (sent, Some(fade))
+        } else {
+            ([home != Some(1), home != Some(0)], None)
+        };
         // The ball rolled down scrolls down: REL_Y counts downwards and REL_WHEEL upwards.
-        let axes = [(ux, mode != Mode::ScrollY), (-uy, mode != Mode::ScrollX)];
-        for (i, (u, scrolls)) in axes.into_iter().enumerate() {
-            if !scrolls {
+        for (i, u) in [ux, -uy].into_iter().enumerate() {
+            let moved = u * f64::from(NOTCH) / c.step;
+            if !sent[i] {
+                // A snap mode holds the motion back, and what is old of it fades: when
+                // the axis is released, the motion that released it comes out.
+                if let Some(fade) = fade {
+                    self.rest[i] = self.rest[i] * fade + moved;
+                }
                 continue;
             }
-            self.rest[i] += u * f64::from(NOTCH) / c.step;
+            self.rest[i] += moved;
             // What is sent is what is taken off, also when the motion is more than an
             // event can carry, so that the rest stays a number.
             let units = self.rest[i].trunc().clamp(i32::MIN as f64, i32::MAX as f64);
@@ -119,6 +258,7 @@ impl Scroll {
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
 
     const X: RelativeAxisCode = RelativeAxisCode::REL_HWHEEL;
@@ -141,8 +281,19 @@ mod tests {
         t_ms: u64,
         u: (f64, f64),
     ) -> Vec<(RelativeAxisCode, i32)> {
+        send(s, &config(step), mode, t_ms, u)
+    }
+
+    /// The same under any settings.
+    fn send(
+        s: &mut Scroll,
+        c: &ScrollConfig,
+        mode: Mode,
+        t_ms: u64,
+        u: (f64, f64),
+    ) -> Vec<(RelativeAxisCode, i32)> {
         let mut out = Vec::new();
-        s.frame(&config(step), mode, t_ms * 1000, u, &mut out);
+        s.frame(c, mode, t_ms * 1000, u, &mut out);
         out.iter()
             .map(|ev| {
                 assert_eq!(ev.event_type(), EventType::RELATIVE);
@@ -157,6 +308,9 @@ mod tests {
             assert_eq!(Mode::from_name(mode.name()), Some(mode));
         }
         assert_eq!(Mode::from_name("scroll_y"), Some(Mode::ScrollY));
+        assert_eq!(Mode::from_name("scroll_snap"), Some(Mode::ScrollSnap));
+        assert_eq!(Mode::from_name("scroll_snap_x"), Some(Mode::ScrollSnapX));
+        assert_eq!(Mode::from_name("scroll_snap_y"), Some(Mode::ScrollSnapY));
         assert_eq!(Mode::from_name("scroll_z"), None);
     }
 
@@ -263,5 +417,233 @@ mod tests {
         let mut s = Scroll::default();
         assert!(frame(&mut s, 1e6, Mode::Scroll, 0, (1.0, 1.0)).is_empty());
         assert_eq!(s.rest, [0.00012, -0.00012]);
+    }
+
+    /// A snap mode that gets a frame every 10 ms. Its window is 16 counts, so that the
+    /// direction counts the motion in steps of one count. A count is 8 units.
+    struct Run {
+        s: Scroll,
+        c: ScrollConfig,
+        mode: Mode,
+        t_ms: u64,
+    }
+
+    impl Run {
+        fn new(mode: Mode) -> Run {
+            let c = ScrollConfig {
+                window: 16.0,
+                ..ScrollConfig::DEFAULT
+            };
+            Run {
+                s: Scroll::default(),
+                c,
+                mode,
+                t_ms: 0,
+            }
+        }
+
+        /// The high-resolution units that the motion `u` sends sideways, and upwards.
+        fn feed(&mut self, u: (f64, f64)) -> [i32; 2] {
+            self.t_ms += 10;
+            let events = send(&mut self.s, &self.c, self.mode, self.t_ms, u);
+            [X_HI, Y_HI].map(|axis| {
+                let of_axis = events.iter().filter(|ev| ev.0 == axis);
+                of_axis.map(|ev| ev.1).sum()
+            })
+        }
+
+        /// What the motion `u` sends when it comes `n` times.
+        fn repeat(&mut self, n: usize, u: (f64, f64)) -> [i32; 2] {
+            let mut all = [0; 2];
+            for _ in 0..n {
+                let units = self.feed(u);
+                all = [all[0] + units[0], all[1] + units[1]];
+            }
+            all
+        }
+
+        /// Feeds the motion `u` until both axes are sent. Returns how many frames that
+        /// took, and what the last of them sent.
+        fn until_free(&mut self, u: (f64, f64)) -> (i32, [i32; 2]) {
+            for frames in 1..1000 {
+                let units = self.feed(u);
+                if self.sent() == Sent::Free {
+                    return (frames, units);
+                }
+            }
+            panic!("{u:?} does not release {:?}", self.mode);
+        }
+
+        fn sent(&self) -> Sent {
+            self.s.snap.as_ref().unwrap().sent
+        }
+    }
+
+    #[test]
+    fn a_snap_mode_sends_one_axis_while_the_motion_is_mostly_along_it() {
+        // 14 degrees from the axis.
+        for mode in [Mode::ScrollSnapY, Mode::ScrollSnap] {
+            let mut run = Run::new(mode);
+            assert_eq!(run.repeat(50, (1.0, 4.0)), [0, -1600], "{mode:?}");
+            assert_eq!(run.sent(), Sent::Only(1), "{mode:?}");
+        }
+        let mut run = Run::new(Mode::ScrollSnapX);
+        assert_eq!(run.repeat(50, (-4.0, 1.0)), [-1600, 0]);
+    }
+
+    #[test]
+    fn motion_that_stays_off_the_axis_releases_it_and_sooner_when_it_is_further_off() {
+        // The length of the path until both axes are sent.
+        let path = |u: (f64, f64)| {
+            let (frames, _) = Run::new(Mode::ScrollSnapY).until_free(u);
+            f64::from(frames) * u.0.hypot(u.1)
+        };
+        let (sideways, diagonal) = (path((1.0, 0.0)), path((1.0, 1.0)));
+        assert!(sideways < diagonal, "{sideways} {diagonal}");
+        assert!(path((4.0, 1.0)) < diagonal);
+        // From then on the sideways motion is sent as it comes.
+        let mut run = Run::new(Mode::ScrollSnapY);
+        run.until_free((1.0, 0.0));
+        assert_eq!(run.feed((1.0, 0.0)), [8, 0]);
+    }
+
+    #[test]
+    fn after_a_release_motion_along_an_axis_snaps_again_and_idle_ms_starts_again() {
+        let mut run = Run::new(Mode::ScrollSnapY);
+        run.repeat(20, (1.0, 0.0));
+        assert_eq!(run.sent(), Sent::Free);
+        run.repeat(40, (0.0, 1.0));
+        assert_eq!(run.sent(), Sent::Only(1));
+        assert_eq!(run.feed((1.0, 0.0)), [0, 0]);
+        run.repeat(20, (1.0, 0.0));
+        assert_eq!(run.sent(), Sent::Free);
+        run.t_ms += 300;
+        assert_eq!(run.feed((1.0, 0.0)), [0, 0]);
+        assert_eq!(run.sent(), Sent::Only(1));
+
+        let mut run = Run::new(Mode::ScrollSnap);
+        run.repeat(5, (1.0, 1.0));
+        assert_eq!(run.sent(), Sent::Free);
+        run.repeat(40, (0.0, 1.0));
+        assert_eq!(run.sent(), Sent::Only(1));
+        run.repeat(15, (1.0, 0.0));
+        assert_eq!(run.sent(), Sent::Free);
+        run.t_ms += 300;
+        assert_eq!(run.feed((0.0, 1.0)), [0, -8]);
+        assert_eq!(run.sent(), Sent::Undecided);
+    }
+
+    #[test]
+    fn the_direction_of_the_first_motion_does_not_decide() {
+        let mut run = Run::new(Mode::ScrollSnapY);
+        assert_eq!(run.feed((2.0, 0.0)), [0, 0]);
+        assert_eq!(run.repeat(10, (0.0, 1.0)), [0, -80]);
+        assert_eq!(run.sent(), Sent::Only(1));
+        // Without an axis of its own: a count or two sideways, and then down.
+        for sideways in [1, 2] {
+            let mut run = Run::new(Mode::ScrollSnap);
+            run.repeat(sideways, (1.0, 0.0));
+            run.repeat(20, (0.0, 1.0));
+            assert_eq!(run.sent(), Sent::Only(1), "{sideways}");
+        }
+    }
+
+    #[test]
+    fn a_snap_mode_sends_on_its_axis_what_the_mode_of_that_axis_sends() {
+        let c = Run::new(Mode::ScrollSnapY).c;
+        let (mut snap, mut plain) = (Scroll::default(), Scroll::default());
+        let (mut t_ms, mut released) = (0, false);
+        // Down, then mostly sideways, which releases, then down again.
+        for (frames, u) in [(30, (0.5, 3.3)), (20, (3.0, 1.1)), (60, (0.0, 2.7))] {
+            for _ in 0..frames {
+                t_ms += 10;
+                let mut events = send(&mut snap, &c, Mode::ScrollSnapY, t_ms, u);
+                let all = events.len();
+                events.retain(|ev| [Y, Y_HI].contains(&ev.0));
+                released |= events.len() < all;
+                let expected = send(&mut plain, &c, Mode::ScrollY, t_ms, u);
+                assert_eq!(events, expected, "{t_ms}");
+            }
+        }
+        assert!(released);
+        assert_eq!(snap.snap.unwrap().sent, Sent::Only(1));
+    }
+
+    #[test]
+    fn a_snap_mode_without_an_axis_takes_the_axis_that_the_motion_starts_on() {
+        let mut run = Run::new(Mode::ScrollSnap);
+        assert_eq!(run.repeat(5, (0.0, 1.0)), [0, -40]);
+        assert_eq!(run.sent(), Sent::Only(1));
+        let mut run = Run::new(Mode::ScrollSnap);
+        assert_eq!(run.repeat(5, (1.0, 0.0)), [40, 0]);
+        assert_eq!(run.sent(), Sent::Only(0));
+        // At 45 degrees it takes neither, and sends what it held back until it knew.
+        let mut run = Run::new(Mode::ScrollSnap);
+        assert_eq!(run.feed((1.0, 1.0)), [0, -8]);
+        assert_eq!(run.sent(), Sent::Undecided);
+        assert_eq!(run.feed((1.0, 1.0)), [16, -8]);
+        assert_eq!(run.sent(), Sent::Free);
+    }
+
+    #[test]
+    fn a_jitter_of_one_count_that_cancels_itself_never_releases() {
+        for down in [0.0, 2.0] {
+            let mut run = Run::new(Mode::ScrollSnapY);
+            // At the default window, whose step is more than a count.
+            run.c = ScrollConfig::DEFAULT;
+            for _ in 0..5000 {
+                let (right, left) = (run.feed((1.0, down)), run.feed((-1.0, down)));
+                assert_eq!((right[0], left[0]), (0, 0), "{down}");
+            }
+            assert_eq!(run.sent(), Sent::Only(1), "{down}");
+        }
+    }
+
+    #[test]
+    fn a_released_axis_sends_its_recent_motion_and_not_its_old() {
+        // A long way down, then sideways until that releases: the frames it takes, and
+        // what the last of them sends sideways. `old` is sideways motion before it all.
+        let released = |old: f64| {
+            let mut run = Run::new(Mode::ScrollSnapY);
+            assert_eq!(run.feed((old, 0.0)), [0, 0]);
+            run.repeat(200, (0.0, 1.0));
+            let (frames, units) = run.until_free((1.0, 0.0));
+            (frames, units[0])
+        };
+        let (frames, units) = released(0.0);
+        // More than the 8 units of the last frame, and less than those of all: the first
+        // of them have faded in part.
+        assert!(8 < units && units < 8 * frames, "{units} in {frames}");
+        assert_eq!(released(2.0), (frames, units));
+    }
+
+    #[test]
+    fn extreme_windows_angles_and_motions_leave_numbers() {
+        let huge = f64::from(i32::MAX) * 1e12;
+        let motions = [(huge, -huge), (-huge, huge), (1.0, 1.0), (huge, huge)];
+        for (window, snap_angle, release_angle) in [
+            (1.0, 1e-9, 2e-9),
+            (1.0, 44.999999, 89.999999),
+            (1e6, 1e-9, 89.999999),
+            (1e6, 15.0, 35.0),
+        ] {
+            let c = ScrollConfig {
+                window,
+                snap_angle,
+                release_angle,
+                ..ScrollConfig::DEFAULT
+            };
+            for mode in [Mode::ScrollSnap, Mode::ScrollSnapX, Mode::ScrollSnapY] {
+                let mut s = Scroll::default();
+                for (t_ms, u) in motions.into_iter().cycle().take(1000).enumerate() {
+                    let events = send(&mut s, &c, mode, t_ms as u64, u);
+                    assert!(events.len() <= 4, "{events:?}");
+                    let snap = s.snap.as_ref().unwrap();
+                    let numbers = [s.rest, snap.sums, snap.part, [snap.travel; 2]];
+                    let finite = numbers.as_flattened().iter().all(|x| x.is_finite());
+                    assert!(finite, "{s:?}");
+                }
+            }
+        }
     }
 }

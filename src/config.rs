@@ -26,7 +26,7 @@ const MAX_TAP_MS: i64 = 10_000;
 /// write /run/agogica would come to type keys through it.
 pub const PARTS: [&str; 2] = ["pointer", "scroll"];
 /// Every key of those tables as `try` and `reset` take it, in the order they are shown.
-pub const TUNABLE: [&str; 16] = [
+pub const TUNABLE: [&str; 19] = [
     "pointer.mode",
     "pointer.sens",
     "pointer.sens_x",
@@ -42,6 +42,9 @@ pub const TUNABLE: [&str; 16] = [
     "pointer.step",
     "pointer.points",
     "scroll.step",
+    "scroll.window",
+    "scroll.snap_angle",
+    "scroll.release_angle",
     "scroll.idle_ms",
 ];
 /// The keys of `[pointer]` that belong to one mode.
@@ -268,19 +271,43 @@ impl ScrollConfig {
             "step",
             &format!("must be at least {MIN_SCROLL_STEP}"),
         )?;
+        let window = take(t, "window", Some(Self::DEFAULT.window))?;
+        ensure(window >= 1.0, "window", "must be at least 1")?;
+        let snap_angle = take(t, "snap_angle", Some(Self::DEFAULT.snap_angle))?;
+        // Below 45 degrees, so that a direction is within it of one axis only.
+        ensure(
+            snap_angle > 0.0 && snap_angle < 45.0,
+            "snap_angle",
+            "must be more than 0 and less than 45 degrees",
+        )?;
+        let release_angle = take(t, "release_angle", Some(Self::DEFAULT.release_angle))?;
+        ensure(
+            snap_angle < release_angle && release_angle < 90.0,
+            "release_angle",
+            "must be more than snap_angle and less than 90 degrees",
+        )?;
         let idle_ms = match t.remove("idle_ms") {
             Some(v) => whole(&v, "idle_ms", 1..=MAX_IDLE_MS)?,
             None => Self::DEFAULT.idle_ms,
         };
         match t.keys().next() {
             Some(k) => Err(format!("{k:?}: unknown key")),
-            None => Ok(ScrollConfig { step, idle_ms }),
+            None => Ok(ScrollConfig {
+                step,
+                window,
+                snap_angle,
+                release_angle,
+                idle_ms,
+            }),
         }
     }
 
     pub fn full_table(&self) -> Table {
         Table::from_iter([
             ("step".to_string(), self.step.into()),
+            ("window".to_string(), self.window.into()),
+            ("snap_angle".to_string(), self.snap_angle.into()),
+            ("release_angle".to_string(), self.release_angle.into()),
             ("idle_ms".to_string(), self.idle_ms.into()),
         ])
     }
@@ -716,6 +743,7 @@ pub fn remove_override(name: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
 
     fn parse(s: &str) -> Result<PointerConfig, String> {
@@ -1207,6 +1235,9 @@ mod tests {
     fn scroll_has_defaults_and_ranges() {
         let default = ScrollConfig {
             step: 15.0,
+            window: 60.0,
+            snap_angle: 15.0,
+            release_angle: 35.0,
             idle_ms: 300,
         };
         assert_eq!(ScrollConfig::DEFAULT, default);
@@ -1218,6 +1249,12 @@ mod tests {
             "step = 1e6",
             "step = 20\nidle_ms = 1",
             "idle_ms = 60000",
+            "window = 1",
+            "window = 1e6",
+            "snap_angle = 1e-9\nrelease_angle = 2e-9",
+            "snap_angle = 44.9\nrelease_angle = 89.9",
+            "snap_angle = 34.9",
+            "release_angle = 15.1",
         ] {
             let s = device(&format!("[scroll]\n{ok}")).unwrap();
             let flat = s.non_default();
@@ -1225,6 +1262,8 @@ mod tests {
             assert_eq!(flat.len(), ok.lines().count(), "{ok}");
         }
         let whole = "scroll.idle_ms: must be a whole number from 1 to 60000";
+        let snap = "scroll.snap_angle: must be more than 0 and less than 45 degrees";
+        let release = "scroll.release_angle: must be more than snap_angle and less than 90 degrees";
         for (bad, message) in [
             ("step = 0.009", "scroll.step: must be at least 0.01"),
             ("step = 0", "scroll.step: must be at least 0.01"),
@@ -1237,6 +1276,17 @@ mod tests {
             ("idle_ms = 60001", whole),
             ("idle_ms = 300.0", whole),
             ("idle_ms = '300'", whole),
+            ("window = 0.9", "scroll.window: must be at least 1"),
+            ("window = 1e7", "scroll.window: must be at most 1e6"),
+            ("window = inf", "scroll.window: must be finite"),
+            ("snap_angle = 0", snap),
+            ("snap_angle = -15", snap),
+            ("snap_angle = 45\nrelease_angle = 60", snap),
+            ("snap_angle = nan", "scroll.snap_angle: must be finite"),
+            ("snap_angle = 35", release),
+            ("release_angle = 15", release),
+            ("snap_angle = 30\nrelease_angle = 20", release),
+            ("release_angle = 90", release),
             ("sens = 1", "scroll.\"sens\": unknown key"),
         ] {
             assert_eq!(device(&format!("[scroll]\n{bad}")).unwrap_err(), message);
@@ -1266,6 +1316,18 @@ mod tests {
                 hold(Mode::ScrollY, middle, 0),
             ),
             ("{ toggle = 'scroll' }", Binding::Toggle(Mode::Scroll)),
+            (
+                "{ hold = 'scroll_snap_y' }",
+                hold(Mode::ScrollSnapY, None, 200),
+            ),
+            (
+                "{ toggle = 'scroll_snap_x' }",
+                Binding::Toggle(Mode::ScrollSnapX),
+            ),
+            (
+                "{ toggle = 'scroll_snap' }",
+                Binding::Toggle(Mode::ScrollSnap),
+            ),
         ] {
             assert_eq!(binding(value), Ok(expected), "{value}");
         }
@@ -1276,7 +1338,7 @@ mod tests {
     #[test]
     fn a_binding_without_a_meaning_is_refused() {
         let no_key = "is not the name of a key (such as BTN_SIDE or KEY_HOME)";
-        let no_mode = "expected one of scroll, scroll_x, scroll_y, got";
+        let no_mode = "expected one of scroll, scroll_x, scroll_y, scroll_snap, scroll_snap_x, scroll_snap_y, got";
         let neither = "expected either hold or toggle";
         let whole = "tap_ms: must be a whole number from 0 to 10000";
         for (value, message) in [
@@ -1400,7 +1462,7 @@ BTN_TASK = { toggle = 'scroll_x' }
         for key in TUNABLE {
             assert!(linear.contains_key(key) || lut.contains_key(key), "{key}");
         }
-        assert_eq!(linear.len(), 12 + 2 + 4);
+        assert_eq!(linear.len(), 12 + 5 + 4);
     }
 
     #[test]
@@ -1425,9 +1487,18 @@ BTN_TASK = { toggle = 'scroll_x' }
             (r.settings.scroll.idle_ms, &r.settings.pointer),
             (1000, &base().pointer)
         );
+        let r = with_override("[scroll]\nwindow = 100\nsnap_angle = 10\nrelease_angle = 40");
+        let scroll = &r.settings.scroll;
+        assert_eq!(
+            (scroll.window, scroll.snap_angle, scroll.release_angle),
+            (100.0, 10.0, 40.0)
+        );
+        assert_eq!(with_override(&override_text(&r.changes)), r);
         assert_eq!(with_override("[scroll]\n[pointer]"), configured());
         for bad in [
             "[scroll]\nstep = 0",
+            "[scroll]\nwindow = 0",
+            "[scroll]\nsnap_angle = 40",
             "[scroll]\nidle_ms = 0.5",
             "[scroll]\nbogus = 60",
             "[pointer]\nsens = 0.5\n[scroll]\nmode = 'lut'",
@@ -1501,8 +1572,25 @@ BTN_TASK = { toggle = 'scroll_x' }
             unassign(&r, &args(&["keys.BTN_SIDE"])).unwrap_err(),
             refused
         );
+        // An angle to snap at must stay below the one that releases, here the default.
+        let alone = ["scroll.window=100", "scroll.snap_angle=40"];
+        assert_eq!(
+            assign(&configured(), &args(&alone)).unwrap_err(),
+            "scroll.release_angle: must be more than snap_angle and less than 90 degrees"
+        );
+        let both = ["scroll.snap_angle=40", "scroll.release_angle=50"];
+        let r = assign(&configured(), &args(&both)).unwrap();
+        assert_eq!(
+            unassign(&r, &args(&["scroll.release_angle"])).unwrap_err(),
+            "the changes that are left are not valid without those keys: scroll.release_angle: must be more than snap_angle and less than 90 degrees"
+        );
+        let r = unassign(&r, &args(&["scroll.snap_angle"])).unwrap();
+        let scroll = &r.settings.scroll;
+        assert_eq!((scroll.snap_angle, scroll.release_angle), (15.0, 50.0));
         for bad in [
             &["scroll.step=0"][..],
+            &["scroll.window=0.5"],
+            &["scroll.release_angle=90"],
             &["scroll.idle_ms=0.5"],
             &["scroll.bogus=60"],
             &["scroll.=1"],

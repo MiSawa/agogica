@@ -248,6 +248,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
     use bpaf::ParseFailure;
 
@@ -398,7 +399,13 @@ mod tests {
                 "pointer.calib_y=",
                 "pointer.cap=",
             ],
-            &["scroll.step=", "scroll.idle_ms="],
+            &[
+                "scroll.step=",
+                "scroll.window=",
+                "scroll.snap_angle=",
+                "scroll.release_angle=",
+                "scroll.idle_ms=",
+            ],
             &["pointer.sens_x", "pointer.sens_y"],
             &["scroll.idle_ms"],
             &config::TUNABLE,

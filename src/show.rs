@@ -146,6 +146,7 @@ pub fn curve(s: &PointerConfig, speeds: &[f64]) -> String {
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
 
     fn settings(pointer: &str) -> DeviceConfig {
@@ -200,6 +201,9 @@ BTN_TASK = { toggle = 'scroll' }
   pointer.offset    1.6
 * pointer.cap       5.0  (configured: 10.0)
   scroll.step       15.0
+  scroll.window     60.0
+  scroll.snap_angle  15.0
+  scroll.release_angle  35.0
   scroll.idle_ms    300
 "
         );
@@ -235,6 +239,9 @@ BTN_TASK = { toggle = 'scroll' }
   pointer.angle_x   0.0
   pointer.angle_y   0.0
   scroll.step       15.0
+  scroll.window     60.0
+  scroll.snap_angle  15.0
+  scroll.release_angle  35.0
   scroll.idle_ms    300
 "
         );
@@ -374,6 +381,9 @@ BTN_TASK = { toggle = 'scroll' }
   pointer.angle_x   0.0
   pointer.angle_y   0.0
 * scroll.step       30.0  (configured: 15.0)
+  scroll.window     60.0
+  scroll.snap_angle  15.0
+  scroll.release_angle  35.0
   scroll.idle_ms    500
   keys.BTN_EXTRA    { hold = \"scroll_y\", tap = \"BTN_MIDDLE\", tap_ms = 150 }
   keys.BTN_SIDE     \"KEY_HOME\"
