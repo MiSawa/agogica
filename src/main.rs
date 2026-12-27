@@ -248,7 +248,6 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
     use bpaf::ParseFailure;
 

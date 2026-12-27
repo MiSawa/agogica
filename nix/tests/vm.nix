@@ -166,7 +166,6 @@ testers.runNixOSTest {
         assert r["phys"] == {"frames": [], "keys": [], "wheel": []}, r
         assert r["out"] == {"frames": [[12, 0]], "keys": [[272, 1], [272, 0]], "wheel": []}, r
 
-    # written without being run, 2026-12-27; remove this line once it has passed
     with subtest("a button bound to a key comes out as that key"):
         r = collect("btn 2", "btn 0")
         assert r["out"] == {"frames": [], "keys": [[KEY_HOME, 1], [KEY_HOME, 0]], "wheel": []}, r
@@ -267,7 +266,6 @@ testers.runNixOSTest {
         # The reader of the pipe has gone, which is no error and no panic.
         machine.succeed("bash -o pipefail -c 'agogica show test | true'")
 
-    # written without being run, 2026-12-27; remove this line once it has passed
     with subtest("agogica try changes scroll.step, and a button that is held stays held over the reload"):
         send("btn 4")
         out = reloaded(su("alice", "agogica try test scroll.step=30"), TEMP)

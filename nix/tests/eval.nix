@@ -68,7 +68,6 @@ assert lib.assertMsg (evaluates "default" {
 assert lib.assertMsg (evaluates "default" {
   default = { };
 }) "a default without pointer does not evaluate";
-# written without being run, 2026-12-27; remove this line once it has passed
 assert lib.assertMsg (evaluates "x" {
   devices.x = device "0001" "0002" // {
     inherit scroll keys;
