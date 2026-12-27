@@ -45,15 +45,15 @@ let
       sens_x = number "Extra output scale for the horizontal axis, on top of `sens`. Unset is 1.";
       sens_y = number "Extra output scale for the vertical axis, on top of `sens`. Unset is 1.";
       calib = number ''
-        Calibration: brings the device's counts to units that the user feels as equal on
-        both axes. Applied before the curve, once the motion is turned by `angle_x` and
-        `angle_y`: it scales the motion, and the curve reads the speed of the result.
-        `calib` alone, or the same value on both axes, normalises the DPI, so that the
-        settings of a curve can be reused across devices. Unset is 1.
+        Calibration: scales the device's counts before the curve, once the motion is turned
+        by `angle_x` and `angle_y`. It scales the motion, and the curve reads the speed of
+        the result. It normalises the DPI, so that the settings of a curve can be reused
+        across devices. Unset is 1.
       '';
       calib_x = number ''
-        Extra calibration for the horizontal axis, on top of `calib`, for a device whose
-        axes are different physical motions, such as a roller mouse. Unset is 1.
+        Extra calibration for the horizontal axis, on top of `calib`: with `calib_y`, it
+        brings the counts to units that the user feels as equal on both axes, for a device
+        whose axes are different physical motions, such as a roller mouse. Unset is 1.
       '';
       calib_y = number "Like `calib_x`, for the vertical axis.";
       angle_x = number ''

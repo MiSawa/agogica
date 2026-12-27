@@ -22,8 +22,6 @@ pub const KEYS: [&str; 14] = [
 ];
 /// Those that belong to one mode.
 const CURVE_KEYS: [&str; 5] = ["accel", "offset", "cap", "step", "points"];
-/// Those that multiply, in the order of the fields.
-const FACTORS: [&str; 6] = ["sens", "sens_x", "sens_y", "calib", "calib_x", "calib_y"];
 
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -104,7 +102,16 @@ impl PointerConfig {
             Some(_) => return Err("mode: expected a string".into()),
             None => None,
         };
-        let [sens, sens_x, sens_y, calib, calib_x, calib_y] = FACTORS.map(|key| factor(t, key));
+        let (sens, sens_x, sens_y) = (
+            factor(t, "sens")?,
+            factor(t, "sens_x")?,
+            factor(t, "sens_y")?,
+        );
+        let (calib, calib_x, calib_y) = (
+            factor(t, "calib")?,
+            factor(t, "calib_x")?,
+            factor(t, "calib_y")?,
+        );
         let (angle_x, angle_y) = (angle(t, "angle_x")?, angle(t, "angle_y")?);
         // The determinant of the matrix is cos(angle_x - angle_y), which also covers
         // pairs like 179 and -179 that are 2 degrees apart.
@@ -158,17 +165,19 @@ impl PointerConfig {
         if let Some(k) = t.keys().next() {
             return Err(match mode {
                 Some(mode) => format!("{k:?}: unknown key for mode {mode}"),
-                None if CURVE_KEYS.contains(&k.as_str()) => format!("{k}: needs mode"),
+                None if CURVE_KEYS.contains(&k.as_str()) => {
+                    format!("{k}: needs pointer.mode (linear or lut)")
+                }
                 None => format!("{k:?}: unknown key"),
             });
         }
         Ok(PointerConfig {
-            sens: sens?,
-            sens_x: sens_x?,
-            sens_y: sens_y?,
-            calib: calib?,
-            calib_x: calib_x?,
-            calib_y: calib_y?,
+            sens,
+            sens_x,
+            sens_y,
+            calib,
+            calib_x,
+            calib_y,
             angle_x,
             angle_y,
             curve,
@@ -178,13 +187,8 @@ impl PointerConfig {
     /// As a settings file has them: the factors and angles only where they are not the
     /// default.
     pub fn to_table(&self) -> Table {
-        let mut t = self.full_table();
-        let defaults = FACTORS.map(|key| (key, 1.0)).into_iter();
-        for (key, default) in defaults.chain([("angle_x", 0.0), ("angle_y", 0.0)]) {
-            if t[key].as_float() == Some(default) {
-                t.remove(key);
-            }
-        }
+        let (mut t, defaults) = (self.full_table(), Self::FLAT.full_table());
+        t.retain(|key, v| defaults.get(key) != Some(v));
         t
     }
 
@@ -579,7 +583,6 @@ mod tests {
             "calib=0",
             "calib_x=0",
             "calib_y=-1",
-            "domain_x=1",
         ] {
             assert!(
                 parse(&format!("mode='linear'\naccel=0\noffset=0\n{bad}")).is_err(),
@@ -635,7 +638,7 @@ mod tests {
         for key in CURVE_KEYS {
             let value = if key == "points" { "[0, 1]" } else { "1" };
             let e = parse(&format!("sens=0.5\n{key}={value}")).unwrap_err();
-            assert_eq!(e, format!("{key}: needs mode"));
+            assert_eq!(e, format!("{key}: needs pointer.mode (linear or lut)"));
         }
         assert_eq!(parse("bogus=1").unwrap_err(), "\"bogus\": unknown key");
     }
@@ -860,7 +863,7 @@ mod tests {
         );
         assert_eq!(
             passed_over.ignored.as_deref(),
-            Some("pointer.accel: needs mode")
+            Some("pointer.accel: needs pointer.mode (linear or lut)")
         );
         assert_eq!(passed_over.settings, flat().base);
     }

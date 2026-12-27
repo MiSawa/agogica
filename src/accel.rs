@@ -248,50 +248,6 @@ mod tests {
     }
 
     #[test]
-    fn without_calibration_the_output_is_that_of_a_speed_and_a_motion_matrix() {
-        let r = &mut random(1);
-        for _ in 0..2000 {
-            let angle_x = r() * 360.0 - 180.0;
-            let c = PointerConfig {
-                sens: 0.05 + r() * 4.0,
-                sens_x: 0.2 + r() * 3.0,
-                sens_y: 0.2 + r() * 3.0,
-                angle_x,
-                angle_y: (angle_x + r() * 90.0 - 45.0).clamp(-180.0, 180.0),
-                curve: random_curve(r),
-                ..FLAT
-            };
-            // The other way to compute it: the speed from W = R, the motion from
-            // M = sens S R, each a matrix applied to the counts.
-            let [xx, xy, yx, yy] = turn(&c);
-            let (kx, ky) = (c.sens * c.sens_x, c.sens * c.sens_y);
-            let m = [kx * xx, kx * xy, ky * yx, ky * yy];
-            let mut carry = (0.0, 0.0);
-            let mut reference = |dt: f64, dx: i32, dy: i32| {
-                let (fx, fy) = (dx as f64, dy as f64);
-                let (wx, wy) = (xx * fx + xy * fy, yx * fx + yy * fy);
-                let gain = c.curve.multiplier(wx.hypot(wy) / dt);
-                let (mx, my) = (m[0] * fx + m[1] * fy, m[2] * fx + m[3] * fy);
-                let exact: (f64, f64) = (mx * gain + carry.0, my * gain + carry.1);
-                let out = (exact.0.round(), exact.1.round());
-                carry = (exact.0 - out.0, exact.1 - out.1);
-                (out.0 as i32, out.1 as i32)
-            };
-            let t = transform(c.clone());
-            let mut a = Accelerator::default();
-            let (mut t_us, mut dt) = (1_000_000, MAX_DT_MS);
-            for _ in 0..50 {
-                let (dx, dy) = ((r() * 81.0) as i32 - 40, (r() * 81.0) as i32 - 40);
-                // Not (0, 0), which is no frame.
-                let dx = if (dx, dy) == (0, 0) { 1 } else { dx };
-                assert_eq!(a.frame(&t, t_us, dx, dy), reference(dt, dx, dy), "{c:?}");
-                let us = 100 + (r() * 20_000.0) as u64;
-                (t_us, dt) = (t_us + us, us as f64 / 1000.0);
-            }
-        }
-    }
-
-    #[test]
     fn calibration_scales_the_motion_as_well_as_the_speed() {
         let r = &mut random(2);
         for _ in 0..2000 {

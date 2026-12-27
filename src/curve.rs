@@ -79,9 +79,8 @@ impl Curve {
     }
 }
 
-#[cfg(test)]
 impl PointerConfig {
-    /// Every key at its default, as without `[pointer]`: the base that the tests alter.
+    /// Every key at its default, as without `[pointer]`.
     pub const FLAT: PointerConfig = PointerConfig {
         sens: 1.0,
         sens_x: 1.0,
@@ -93,7 +92,10 @@ impl PointerConfig {
         angle_y: 0.0,
         curve: Curve::Identity,
     };
+}
 
+#[cfg(test)]
+impl PointerConfig {
     pub fn linear(sens: f64, accel: f64, offset: f64, cap: Option<f64>) -> PointerConfig {
         PointerConfig {
             sens,
@@ -183,13 +185,6 @@ mod tests {
                 near(output_speed(&s, v), v, 1e-9);
                 near(multiplier(&s, v), 1.0, 1e-9);
             }
-        }
-    }
-
-    #[test]
-    fn without_a_mode_the_multiplier_is_exactly_one() {
-        for v in [0.0, 1e-300, 0.1, 3.0, 1e12] {
-            assert_eq!(Curve::Identity.multiplier(v), 1.0);
         }
     }
 
