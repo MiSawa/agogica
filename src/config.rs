@@ -554,8 +554,8 @@ impl Resolved {
 /// does not give valid settings over this base, is passed over as a whole, so that the
 /// settings in force are either the configured ones or what a `try` accepted.
 fn resolved(base: DeviceConfig, file: Result<Option<Table>, String>) -> Resolved {
-    let loaded = file
-        .and_then(|file| Resolved::new(base.clone(), changes_of(file.unwrap_or_default())?));
+    let loaded =
+        file.and_then(|file| Resolved::new(base.clone(), changes_of(file.unwrap_or_default())?));
     loaded.unwrap_or_else(|why| {
         // The reason quotes a file that others may have written: on one short line and
         // without control characters, it can neither write to a terminal nor forge a

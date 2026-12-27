@@ -131,7 +131,7 @@ impl Keys {
             }
             // Not on a repeat, which would leave the mode again.
             (Binding::Toggle(mode), 1) => {
-                self.toggled = Some(mode).filter(|_| self.toggled != Some(mode));
+                self.toggled = (self.toggled != Some(mode)).then_some(mode);
             }
             _ => {}
         }

@@ -98,7 +98,9 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
 /// What `try` changed, a line for each key.
 pub fn changes(old: &DeviceConfig, new: &DeviceConfig) -> String {
     let (old, new) = (old.full(), new.full());
-    let differing = TUNABLE.iter().filter(|key| old.get(**key) != new.get(**key));
+    let differing = TUNABLE
+        .iter()
+        .filter(|key| old.get(**key) != new.get(**key));
     let line = |key: &&str| {
         format!(
             "{key}  {} -> {}\n",

@@ -86,7 +86,10 @@ impl Scroll {
         out: &mut Vec<InputEvent>,
     ) {
         let idle_us = u64::from(c.idle_ms) * 1000;
-        if self.last_us.is_some_and(|last| t_us.saturating_sub(last) >= idle_us) {
+        if self
+            .last_us
+            .is_some_and(|last| t_us.saturating_sub(last) >= idle_us)
+        {
             self.reset();
         }
         self.last_us = Some(t_us);

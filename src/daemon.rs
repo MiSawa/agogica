@@ -143,7 +143,8 @@ impl Core {
             Some(mode) => {
                 let (ux, uy) = live.pointer.calibrated(dx as f64, dy as f64);
                 self.keys.moved(ux.hypot(uy) / live.scroll.step);
-                self.scroll.frame(&live.scroll, mode, t_us, (ux, uy), &mut out);
+                self.scroll
+                    .frame(&live.scroll, mode, t_us, (ux, uy), &mut out);
             }
         }
         let mut after = Vec::new();
