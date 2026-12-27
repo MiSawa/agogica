@@ -59,9 +59,11 @@ assert lib.assertMsg (evaluates "default" { default = { inherit pointer; }; }) "
 assert lib.assertMsg (!evaluates "default" { default = { }; }) "a default without pointer evaluates";
 assert lib.assertMsg (
   refusals {
-    devices.a = device "abcd" "0001";
-    devices.b = device "ABCD" "0002";
-    devices.${lib.strings.replicate 64 "c"} = device "abcd" "0003";
+    devices = {
+      a = device "abcd" "0001";
+      b = device "ABCD" "0002";
+      ${lib.strings.replicate 64 "c"} = device "abcd" "0003";
+    };
     default = { inherit pointer; };
   } == [ ]
 ) "settings that are in order are refused";
