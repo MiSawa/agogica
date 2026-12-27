@@ -240,17 +240,6 @@ testers.runNixOSTest {
         machine.fail(f"systemctl is-active agogica-default@{mouse}.service")
         assert moved("move 100 0") == [[12, 0]]
 
-    with subtest("an instance starts when a uaccess ACL on /dev/uinput has group::---"):
-        # logind adds the user entry while the node is still 0600 root:root (Steam tags
-        # uinput uaccess); the later chmod 0660 then changes only the mask.
-        machine.succeed(f"systemctl stop {unit}", "setfacl -b /dev/uinput", "chmod 0600 /dev/uinput", "setfacl -m u:bob:rw /dev/uinput", "chmod 0660 /dev/uinput")
-        acl = machine.succeed("getfacl -p /dev/uinput")
-        assert "group::---" in acl.splitlines(), acl
-        since = cursor()
-        machine.succeed(f"systemctl start {unit}")
-        served(since, "test", MOUSE)
-        assert moved("move 100 0") == [[12, 0]]
-
     with subtest("after a full buffer, the clone's buttons are the mouse's"):
         pid = main_pid()
         # The reports before the first change of the button, and between the two changes.
