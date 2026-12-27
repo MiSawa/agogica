@@ -118,6 +118,9 @@ let
       "systemd-tmpfiles-setup.service"
     ];
     restartTriggers = [ config.environment.etc."agogica/${name}.toml".source ];
+    # Another program may hold the grab for a while, and each failed start is a restart
+    # a second later: do not count them, or the instance would stay failed after five.
+    startLimitIntervalSec = 0;
     serviceConfig = {
       # A uaccess tag on uinput (Steam's rule) has logind add a user ACL entry while the
       # node is 0600, and chmod on a file with an ACL changes only the mask, so group::
@@ -166,6 +169,8 @@ let
         "~@privileged @resources"
       ];
       UMask = "0077";
+      # It uses about 3M. A member of overrideGroup chooses what it reads.
+      MemoryMax = "64M";
     };
   };
 in
