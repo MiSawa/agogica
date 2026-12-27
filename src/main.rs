@@ -66,7 +66,7 @@ fn candidates(all: impl IntoIterator<Item = String>, prefix: &str) -> Candidates
 
 /// Each settings key as `try` and `reset` take it, with `end` after it.
 fn key_candidates(prefix: &str, end: &str) -> Candidates {
-    let keys = config::KEYS.iter().map(|key| format!("{key}{end}"));
+    let keys = config::TUNABLE.iter().map(|key| format!("{key}{end}"));
     candidates(keys, prefix)
 }
 
@@ -402,7 +402,7 @@ mod tests {
             &["scroll.step=", "scroll.idle_ms="],
             &["pointer.sens_x", "pointer.sens_y"],
             &["scroll.idle_ms"],
-            &config::KEYS,
+            &config::TUNABLE,
             &["toml", "nix"],
             &["zsh"],
         ];

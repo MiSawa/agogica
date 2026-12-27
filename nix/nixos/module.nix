@@ -104,7 +104,7 @@ let
     example = {
       step = 20;
     };
-    description = "How motion scrolls while a key of `keys` holds a scroll mode in force.";
+    description = "How motion scrolls while a scroll mode of `keys` is in force.";
     type = lib.types.submodule {
       options = {
         step = number ''
@@ -132,11 +132,16 @@ let
     description = ''
       What the keys and buttons of the device do, by their kernel names (`BTN_SIDE`,
       `KEY_HOME`). A key that is not named here passes unchanged. The name of another
-      key sends that key in its place. A set tells how the key enters a mode, in which
-      the motion scrolls and the pointer stays: `scroll` on both axes, `scroll_x`
-      sideways only, `scroll_y` up and down only. These settings are read when the
-      device is grabbed, and `agogica try` does not change them. A name that is not
-      known, or a set without `hold` or `toggle`, fails the build.
+      key sends that key in its place. An attribute set says how the key enters a mode,
+      in which the motion scrolls and the pointer stays: `scroll` on both axes,
+      `scroll_x` sideways only, `scroll_y` up and down only. In the set, `hold` names
+      the mode that is in force while the key is held, and `toggle` the mode that each
+      press enters, or leaves when it is in force; a set has one of the two. With
+      `hold`, `tap` names a key to press and release when the key is let go within
+      `tap_ms` milliseconds (200 when unset, from 0 to 10000) and before the motion
+      made one notch. These settings are read when the device is grabbed, and
+      `agogica try` does not change them. A name that is not known, or a set without
+      `hold` or `toggle`, fails the build.
     '';
     type = lib.types.attrsOf (
       lib.types.either lib.types.str (

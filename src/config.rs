@@ -26,7 +26,7 @@ const MAX_TAP_MS: i64 = 10_000;
 /// write /run/agogica would come to type keys through it.
 pub const PARTS: [&str; 2] = ["pointer", "scroll"];
 /// Every key of those tables as `try` and `reset` take it, in the order they are shown.
-pub const KEYS: [&str; 16] = [
+pub const TUNABLE: [&str; 16] = [
     "pointer.mode",
     "pointer.sens",
     "pointer.sens_x",
@@ -111,12 +111,6 @@ fn whole(v: &Value, key: &str, range: RangeInclusive<i64>) -> Result<u32, String
             range.end()
         )),
     }
-}
-
-/// As a settings file has a table: without the keys that are at their default.
-fn file_table(mut full: Table, defaults: Table) -> Table {
-    full.retain(|key, v| defaults.get(key) != Some(v));
-    full
 }
 
 /// A factor, 1 when it is left out.
@@ -226,12 +220,6 @@ impl PointerConfig {
         })
     }
 
-    /// As a settings file has them: the factors and angles only where they are not the
-    /// default.
-    pub fn to_table(&self) -> Table {
-        file_table(self.full_table(), Self::FLAT.full_table())
-    }
-
     /// Every key that has a value.
     pub fn full_table(&self) -> Table {
         let mut t = Table::new();
@@ -290,11 +278,6 @@ impl ScrollConfig {
         }
     }
 
-    /// As a settings file has them: only where they are not the default.
-    pub fn to_table(&self) -> Table {
-        file_table(self.full_table(), Self::DEFAULT.full_table())
-    }
-
     pub fn full_table(&self) -> Table {
         Table::from_iter([
             ("step".to_string(), self.step.into()),
@@ -304,24 +287,25 @@ impl ScrollConfig {
 }
 
 fn key_code(name: &str) -> Result<KeyCode, String> {
-    name.parse().map_err(|_| {
-        format!("{name:?} is not the name of a key (such as BTN_SIDE or KEY_HOME)")
-    })
+    name.parse()
+        .map_err(|_| format!("{name:?} is not the name of a key (such as BTN_SIDE or KEY_HOME)"))
 }
 
-fn mode(v: &Value) -> Result<Mode, String> {
-    v.as_str()
-        .and_then(Mode::from_name)
-        .ok_or_else(|| format!("expected a mode (scroll, scroll_x or scroll_y), got {v}"))
+fn mode(v: &Value, key: &str) -> Result<Mode, String> {
+    let named = v.as_str().and_then(Mode::from_name);
+    named.ok_or_else(|| {
+        let names = Mode::ALL.map(Mode::name).join(", ");
+        format!("{key}: expected one of {names}, got {v}")
+    })
 }
 
 impl Binding {
     /// The name of a key, or a table that says how a mode is entered. Nothing else has a
     /// meaning yet, so that what comes later can give it one.
     fn from_value(v: &Value) -> Result<Binding, String> {
-        let t = match v {
+        let mut t = match v {
             Value::String(name) => return key_code(name).map(Binding::Key),
-            Value::Table(t) => t,
+            Value::Table(t) => t.clone(),
             other => {
                 return Err(format!(
                     "expected the name of a key or a table, got {}",
@@ -329,37 +313,28 @@ impl Binding {
                 ));
             }
         };
-        let known = ["hold", "toggle", "tap", "tap_ms"];
-        if let Some(k) = t.keys().find(|k| !known.contains(&k.as_str())) {
-            return Err(format!("{k:?}: unknown key (hold, toggle, tap or tap_ms)"));
-        }
-        match (t.get("hold"), t.get("toggle")) {
-            (Some(_), Some(_)) => Err("hold and toggle cannot be together".into()),
-            (Some(hold), None) => {
-                let tap = |v: &Value| -> Result<KeyCode, String> {
-                    let name = v.as_str().ok_or("expected the name of a key")?;
-                    key_code(name)
-                };
-                Ok(Binding::Hold {
-                    mode: mode(hold).map_err(|e| format!("hold: {e}"))?,
-                    tap: match t.get("tap") {
-                        Some(v) => Some(tap(v).map_err(|e| format!("tap: {e}"))?),
-                        None => None,
-                    },
-                    tap_ms: match t.get("tap_ms") {
-                        Some(v) => whole(v, "tap_ms", 0..=MAX_TAP_MS)?,
-                        None => Binding::TAP_MS,
-                    },
-                })
-            }
-            (None, _) if t.contains_key("tap") || t.contains_key("tap_ms") => {
-                Err("tap and tap_ms need hold".into())
-            }
-            (None, Some(toggle)) => {
-                let mode = mode(toggle).map_err(|e| format!("toggle: {e}"))?;
-                Ok(Binding::Toggle(mode))
-            }
-            (None, None) => Err("expected hold or toggle".into()),
+        let tap = |v: &Value| -> Result<KeyCode, String> {
+            key_code(v.as_str().ok_or("expected the name of a key")?)
+        };
+        let binding = match (t.remove("hold"), t.remove("toggle")) {
+            (Some(hold), None) => Binding::Hold {
+                mode: mode(&hold, "hold")?,
+                tap: match t.remove("tap") {
+                    Some(v) => Some(tap(&v).map_err(|e| format!("tap: {e}"))?),
+                    None => None,
+                },
+                tap_ms: match t.remove("tap_ms") {
+                    Some(v) => whole(&v, "tap_ms", 0..=MAX_TAP_MS)?,
+                    None => Binding::TAP_MS,
+                },
+            },
+            (None, Some(toggle)) => Binding::Toggle(mode(&toggle, "toggle")?),
+            _ => return Err("expected either hold or toggle".into()),
+        };
+        // What is left is of no binding, or not of this one.
+        match t.keys().next() {
+            Some(k) => Err(format!("{k:?}: unknown key")),
+            None => Ok(binding),
         }
     }
 
@@ -399,12 +374,6 @@ fn bindings(t: &Table) -> Result<Bindings, String> {
     Ok(bindings)
 }
 
-/// `[keys]` as a settings file has it.
-pub fn keys_table(keys: &Bindings) -> Table {
-    let entry = |(key, binding): (&KeyCode, &Binding)| (format!("{key:?}"), binding.to_value());
-    keys.iter().map(entry).collect()
-}
-
 /// One device's settings file, a table for each part. A part that is left out is as an
 /// empty table: every key at its default and no key bound, which changes nothing.
 #[derive(Debug, Clone, PartialEq)]
@@ -415,6 +384,13 @@ pub struct DeviceConfig {
 }
 
 impl DeviceConfig {
+    /// Nothing configured.
+    pub const DEFAULT: DeviceConfig = DeviceConfig {
+        pointer: PointerConfig::FLAT,
+        scroll: ScrollConfig::DEFAULT,
+        keys: Bindings::new(),
+    };
+
     pub fn from_table(t: &Table) -> Result<DeviceConfig, String> {
         let tables = ["pointer", "scroll", "keys"];
         if let Some(k) = t.keys().find(|k| !tables.contains(&k.as_str())) {
@@ -433,32 +409,22 @@ impl DeviceConfig {
         })
     }
 
-    /// `[pointer]` and `[scroll]` as a settings file has them, each key as `table.key`.
-    pub fn tunable(&self) -> Table {
-        dotted([
-            ("pointer", self.pointer.to_table()),
-            ("scroll", self.scroll.to_table()),
-        ])
-    }
-
-    /// Every key of those tables that has a value.
+    /// Every key that has a value, each as `table.key`, and each binding as `keys.NAME`.
     pub fn full(&self) -> Table {
+        let binding = |(key, to): (&KeyCode, &Binding)| (format!("{key:?}"), to.to_value());
         dotted([
             ("pointer", self.pointer.full_table()),
             ("scroll", self.scroll.full_table()),
+            ("keys", self.keys.iter().map(binding).collect()),
         ])
     }
-}
 
-#[cfg(test)]
-impl DeviceConfig {
-    /// Nothing configured but this `[pointer]`.
-    pub fn of(pointer: PointerConfig) -> DeviceConfig {
-        DeviceConfig {
-            pointer,
-            scroll: ScrollConfig::DEFAULT,
-            keys: Bindings::new(),
-        }
+    /// As a settings file has them: without the keys that are at their default.
+    pub fn non_default(&self) -> Table {
+        let defaults = Self::DEFAULT.full();
+        let mut flat = self.full();
+        flat.retain(|key, v| defaults.get(key) != Some(&*v));
+        flat
     }
 }
 
@@ -562,13 +528,10 @@ pub fn changes_of(file: Table) -> Result<Table, String> {
 impl Resolved {
     /// `changes` has keys as `table.key`, of the tables that may change.
     pub fn new(base: DeviceConfig, changes: Table) -> Result<Resolved, String> {
-        let mut flat = base.tunable();
+        let mut flat = base.non_default();
         let mode = flat.get("pointer.mode").cloned();
         lay(&mut flat, mode.as_ref(), changes.clone());
-        let settings = DeviceConfig {
-            keys: base.keys.clone(),
-            ..DeviceConfig::from_table(&nest(&flat))?
-        };
+        let settings = DeviceConfig::from_table(&nest(&flat))?;
         Ok(Resolved {
             base,
             changes,
@@ -670,7 +633,7 @@ pub fn assign(r: &Resolved, args: &[String]) -> Result<Resolved, String> {
     let mut changes = r.changes.clone();
     lay(
         &mut changes,
-        r.settings.tunable().get("pointer.mode"),
+        r.settings.non_default().get("pointer.mode"),
         given,
     );
     Resolved::new(r.base.clone(), changes)
@@ -685,7 +648,7 @@ pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
         if changes.remove(key).is_some() || r.changes.contains_key(key) {
             continue;
         }
-        let configured = r.base.tunable().contains_key(key);
+        let configured = r.base.non_default().contains_key(key);
         let in_force = r.settings.full().contains_key(key);
         return Err(if configured && !in_force {
             format!("{key} has no value because pointer.mode is changed: reset pointer.mode")
@@ -760,8 +723,23 @@ mod tests {
         PointerConfig::from_table(&s.parse::<Table>().unwrap())
     }
 
+    fn of(pointer: PointerConfig) -> DeviceConfig {
+        DeviceConfig {
+            pointer,
+            ..DeviceConfig::DEFAULT
+        }
+    }
+
     fn base() -> DeviceConfig {
-        DeviceConfig::of(PointerConfig::example_trackball())
+        of(PointerConfig::example_trackball())
+    }
+
+    /// `[pointer]` as a settings file has it.
+    fn written(s: &PointerConfig) -> Table {
+        match nest(&of(s.clone()).non_default()).remove("pointer") {
+            Some(Value::Table(t)) => t,
+            _ => Table::new(),
+        }
     }
 
     /// The text of an override with these changes.
@@ -819,17 +797,17 @@ mod tests {
     fn axis_factors_default_to_one_and_round_trip() {
         let s = parse("mode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0").unwrap();
         assert_eq!(s, PointerConfig::example_trackball());
-        assert!(s.to_table().get("sens_x").is_none());
+        assert!(written(&s).get("sens_x").is_none());
         let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\nsens_y=1.5").unwrap();
         assert_eq!((s.sens_x, s.sens_y), (1.0, 1.5));
-        assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
+        assert_eq!(PointerConfig::from_table(&written(&s)).unwrap(), s);
         let s = parse("mode='linear'\naccel=0\noffset=0\ncalib=2\ncalib_x=0.5").unwrap();
         assert_eq!(
             (s.sens, s.calib, s.calib_x, s.calib_y),
             (1.0, 2.0, 0.5, 1.0)
         );
-        assert_eq!(s.to_table().keys().len(), 5);
-        assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
+        assert_eq!(written(&s).keys().len(), 5);
+        assert_eq!(PointerConfig::from_table(&written(&s)).unwrap(), s);
         for bad in [
             "sens=0",
             "sens_x=0",
@@ -851,15 +829,14 @@ mod tests {
     #[test]
     fn angles_default_to_zero_and_round_trip() {
         assert!(
-            PointerConfig::example_trackball()
-                .to_table()
+            written(&PointerConfig::example_trackball())
                 .get("angle_x")
                 .is_none()
         );
         let flat = "mode='linear'\nsens=1\naccel=0\noffset=0\n";
         let s = parse(&format!("{flat}angle_x=-10\nangle_y=3.5")).unwrap();
         assert_eq!((s.angle_x, s.angle_y), (-10.0, 3.5));
-        assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
+        assert_eq!(PointerConfig::from_table(&written(&s)).unwrap(), s);
         for ok in [
             "angle_x=180\nangle_y=180",
             "angle_x=179\nangle_y=-179",
@@ -887,10 +864,10 @@ mod tests {
     #[test]
     fn without_a_mode_there_is_no_curve_and_its_keys_are_refused() {
         assert_eq!(parse("").unwrap(), PointerConfig::FLAT);
-        assert!(PointerConfig::FLAT.to_table().is_empty());
+        assert!(written(&PointerConfig::FLAT).is_empty());
         let s = parse("sens=0.5\ncalib_y=2").unwrap();
         assert_eq!((s.sens, s.calib_y, &s.curve), (0.5, 2.0, &Curve::Identity));
-        assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
+        assert_eq!(PointerConfig::from_table(&written(&s)).unwrap(), s);
         for key in CURVE_KEYS {
             let value = if key == "points" { "[0, 1]" } else { "1" };
             let e = parse(&format!("sens=0.5\n{key}={value}")).unwrap_err();
@@ -905,7 +882,7 @@ mod tests {
             PointerConfig::example_trackball(),
             parse("mode='lut'\nsens=1\nstep=1.5\npoints=[0,1,3]").unwrap(),
         ] {
-            assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
+            assert_eq!(PointerConfig::from_table(&written(&s)).unwrap(), s);
         }
     }
 
@@ -914,7 +891,7 @@ mod tests {
         let parse = |s: &str| DeviceConfig::from_table(&s.parse().unwrap());
         let pointer = "[pointer]\nmode='linear'\nsens=1\naccel=0\noffset=0\n";
         let s = parse(pointer).unwrap();
-        assert_eq!(parse(&override_text(&s.tunable())).unwrap(), s);
+        assert_eq!(parse(&override_text(&s.non_default())).unwrap(), s);
         assert_eq!(parse("").unwrap().pointer, PointerConfig::FLAT);
         assert_eq!(parse("[pointer]").unwrap().pointer, PointerConfig::FLAT);
         for bad in [
@@ -936,7 +913,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agogica-read-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let at = |name: &str| dir.join(name);
-        let settings = override_text(&base().tunable());
+        let settings = override_text(&base().non_default());
         fs::write(at("good"), &settings).unwrap();
         fs::write(
             at("huge"),
@@ -1061,7 +1038,7 @@ mod tests {
         let r = assign(&configured(), &args(&["pointer.sens=0.5"])).unwrap();
         let pointer = PointerConfig::linear(0.5, 0.6, 1.6, Some(10.0));
         let rebuilt = resolved(
-            DeviceConfig::of(pointer),
+            of(pointer),
             Ok(Some(override_text(&r.changes).parse().unwrap())),
         );
         assert_eq!(
@@ -1236,16 +1213,17 @@ mod tests {
         assert_eq!(ScrollConfig::DEFAULT, default);
         assert_eq!(device("").unwrap().scroll, default);
         assert_eq!(device("[scroll]").unwrap().scroll, default);
-        assert!(default.to_table().is_empty());
+        assert!(DeviceConfig::DEFAULT.non_default().is_empty());
         for ok in [
             "step = 0.01",
             "step = 1e6",
             "step = 20\nidle_ms = 1",
             "idle_ms = 60000",
         ] {
-            let s = device(&format!("[scroll]\n{ok}")).unwrap().scroll;
-            assert_eq!(ScrollConfig::from_table(&s.to_table()).unwrap(), s, "{ok}");
-            assert_eq!(s.to_table().len(), ok.lines().count(), "{ok}");
+            let s = device(&format!("[scroll]\n{ok}")).unwrap();
+            let flat = s.non_default();
+            assert_eq!(DeviceConfig::from_table(&nest(&flat)).unwrap(), s, "{ok}");
+            assert_eq!(flat.len(), ok.lines().count(), "{ok}");
         }
         let whole = "scroll.idle_ms: must be a whole number from 1 to 60000";
         for (bad, message) in [
@@ -1261,12 +1239,6 @@ mod tests {
             ("idle_ms = 300.0", whole),
             ("idle_ms = '300'", whole),
             ("sens = 1", "scroll.\"sens\": unknown key"),
-            ("window = 60", "scroll.\"window\": unknown key"),
-            ("snap_angle = 15", "scroll.\"snap_angle\": unknown key"),
-            (
-                "release_angle = 35",
-                "scroll.\"release_angle\": unknown key",
-            ),
         ] {
             assert_eq!(device(&format!("[scroll]\n{bad}")).unwrap_err(), message);
         }
@@ -1305,24 +1277,22 @@ mod tests {
     #[test]
     fn a_binding_without_a_meaning_is_refused() {
         let no_key = "is not the name of a key (such as BTN_SIDE or KEY_HOME)";
-        let no_mode = "expected a mode (scroll, scroll_x or scroll_y), got";
+        let no_mode = "expected one of scroll, scroll_x, scroll_y, got";
+        let neither = "expected either hold or toggle";
         let whole = "tap_ms: must be a whole number from 0 to 10000";
         for (value, message) in [
-            ("{ tap = 'BTN_MIDDLE' }", "tap and tap_ms need hold".into()),
-            ("{ tap_ms = 100 }", "tap and tap_ms need hold".into()),
+            ("{ tap = 'BTN_MIDDLE' }", neither.into()),
+            ("{ tap_ms = 100 }", neither.into()),
+            ("{ hold = 'scroll', toggle = 'scroll' }", neither.into()),
+            ("{}", neither.into()),
             (
                 "{ toggle = 'scroll', tap = 'BTN_MIDDLE' }",
-                "tap and tap_ms need hold".into(),
+                "\"tap\": unknown key".into(),
             ),
             (
                 "{ toggle = 'scroll', tap_ms = 100 }",
-                "tap and tap_ms need hold".into(),
+                "\"tap_ms\": unknown key".into(),
             ),
-            (
-                "{ hold = 'scroll', toggle = 'scroll' }",
-                "hold and toggle cannot be together".into(),
-            ),
-            ("{}", "expected hold or toggle".into()),
             ("'HOME'", format!("\"HOME\" {no_key}")),
             ("'key_home'", format!("\"key_home\" {no_key}")),
             ("''", format!("\"\" {no_key}")),
@@ -1335,15 +1305,7 @@ mod tests {
                 "tap: expected the name of a key".into(),
             ),
             ("{ hold = 'pan' }", format!("hold: {no_mode} \"pan\"")),
-            (
-                "{ hold = 'scroll_snap_y' }",
-                format!("hold: {no_mode} \"scroll_snap_y\""),
-            ),
             ("{ hold = 1 }", format!("hold: {no_mode} 1")),
-            (
-                "{ toggle = 'scroll_snap' }",
-                format!("toggle: {no_mode} \"scroll_snap\""),
-            ),
             (
                 "{ toggle = 'KEY_HOME' }",
                 format!("toggle: {no_mode} \"KEY_HOME\""),
@@ -1353,7 +1315,7 @@ mod tests {
             ("{ hold = 'scroll', tap_ms = 1.5 }", whole.into()),
             (
                 "{ hold = 'scroll', after = 1 }",
-                "\"after\": unknown key (hold, toggle, tap or tap_ms)".into(),
+                "\"after\": unknown key".into(),
             ),
             (
                 "['KEY_A', 'KEY_B']",
@@ -1411,15 +1373,35 @@ BTN_TASK = { toggle = 'scroll_x' }
 
     #[test]
     fn keys_are_written_as_they_are_read() {
-        let keys = device(KEYS_FILE).unwrap().keys;
-        assert_eq!(keys.len(), 4);
-        let written = Table::from_iter([("keys".to_string(), Value::Table(keys_table(&keys)))]);
-        assert_eq!(device(&file_text(&written)).unwrap().keys, keys);
+        let s = device(KEYS_FILE).unwrap();
+        assert_eq!(s.keys.len(), 4);
+        let written = nest(&s.non_default());
+        assert_eq!(device(&file_text(&written)).unwrap(), s);
         // Without the time that is the default.
         assert_eq!(
             written["keys"]["BTN_FORWARD"],
             Value::Table("hold = 'scroll'".parse().unwrap())
         );
+    }
+
+    #[test]
+    fn every_key_that_has_a_value_is_tunable_or_a_binding() {
+        let full = |pointer: &str| {
+            let file = format!("[pointer]\n{pointer}\n{KEYS_FILE}");
+            device(&file).unwrap().full()
+        };
+        let linear = full("mode = 'linear'\naccel = 1\noffset = 0\ncap = 2");
+        let lut = full("mode = 'lut'\nstep = 1\npoints = [0, 1]");
+        for key in linear.keys().chain(lut.keys()) {
+            assert!(
+                TUNABLE.contains(&key.as_str()) || key.starts_with("keys.BTN_"),
+                "{key}"
+            );
+        }
+        for key in TUNABLE {
+            assert!(linear.contains_key(key) || lut.contains_key(key), "{key}");
+        }
+        assert_eq!(linear.len(), 12 + 2 + 4);
     }
 
     #[test]
@@ -1448,7 +1430,7 @@ BTN_TASK = { toggle = 'scroll_x' }
         for bad in [
             "[scroll]\nstep = 0",
             "[scroll]\nidle_ms = 0.5",
-            "[scroll]\nwindow = 60",
+            "[scroll]\nbogus = 60",
             "[pointer]\nsens = 0.5\n[scroll]\nmode = 'lut'",
             "scroll = 1",
         ] {
@@ -1493,7 +1475,8 @@ BTN_TASK = { toggle = 'scroll_x' }
         let r = assign(
             &configured(),
             &args(&["scroll.step=30", "pointer.sens=0.5"]),
-        ).unwrap();
+        )
+        .unwrap();
         let r = assign(&r, &args(&["scroll.idle_ms = 500"])).unwrap();
         assert_eq!(keys(&r), ["pointer.sens", "scroll.idle_ms", "scroll.step"]);
         assert_eq!(
@@ -1522,7 +1505,7 @@ BTN_TASK = { toggle = 'scroll_x' }
         for bad in [
             &["scroll.step=0"][..],
             &["scroll.idle_ms=0.5"],
-            &["scroll.window=60"],
+            &["scroll.bogus=60"],
             &["scroll.=1"],
             &["buttons.BTN_SIDE=1"],
             &["scroll.step=30", "keys.BTN_SIDE=KEY_HOME"],

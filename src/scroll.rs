@@ -12,7 +12,7 @@ pub enum Mode {
 }
 
 impl Mode {
-    const ALL: [Mode; 3] = [Mode::Scroll, Mode::ScrollX, Mode::ScrollY];
+    pub const ALL: [Mode; 3] = [Mode::Scroll, Mode::ScrollX, Mode::ScrollY];
 
     /// As a binding names it.
     pub fn name(self) -> &'static str {
@@ -155,7 +155,7 @@ mod tests {
             assert_eq!(Mode::from_name(mode.name()), Some(mode));
         }
         assert_eq!(Mode::from_name("scroll_y"), Some(Mode::ScrollY));
-        assert_eq!(Mode::from_name("scroll_snap"), None);
+        assert_eq!(Mode::from_name("scroll_z"), None);
     }
 
     #[test]

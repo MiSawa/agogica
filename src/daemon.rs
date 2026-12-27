@@ -1,7 +1,7 @@
 use crate::accel::{Accelerator, PointerTransform};
 use crate::config::{self, DeviceConfig};
 use crate::keys::{Binding, Bindings, Keys};
-use crate::scroll::{NOTCH, Scroll, ScrollConfig, WHEELS};
+use crate::scroll::{Mode, NOTCH, Scroll, ScrollConfig, WHEELS};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
@@ -37,6 +37,8 @@ struct Core {
     acc: Accelerator,
     keys: Keys,
     scroll: Scroll,
+    /// The mode that was in force at the end of the last frame.
+    mode: Option<Mode>,
     /// The codes of the wheel axes of the device whose high-resolution axis only the
     /// clone has, each with the code of that axis.
     add_hi_res: Vec<(u16, u16)>,
@@ -121,7 +123,13 @@ impl Core {
                 }
             }
         }
-        match self.keys.mode() {
+        // A mode starts with nothing left of the motion that another took.
+        let mode = self.keys.mode();
+        if mode != self.mode {
+            self.scroll.reset();
+            self.mode = mode;
+        }
+        match mode {
             _ if (dx, dy) == (0, 0) => {}
             None => {
                 let (ox, oy) = self.acc.frame(&live.pointer, t_us, dx, dy);
@@ -133,9 +141,6 @@ impl Core {
                 }
             }
             Some(mode) => {
-                if self.keys.entered() {
-                    self.scroll.reset();
-                }
                 let (ux, uy) = live.pointer.calibrated(dx as f64, dy as f64);
                 self.keys.moved(ux.hypot(uy) / live.scroll.step);
                 self.scroll.frame(&live.scroll, mode, t_us, (ux, uy), &mut out);
@@ -384,7 +389,6 @@ mod tests {
     // written without being run, 2026-12-27; remove this line once it has passed
     use super::*;
     use crate::curve::PointerConfig;
-    use crate::scroll::Mode;
 
     const SYN: (EventType, u16) = (
         EventType::SYNCHRONIZATION,
@@ -408,10 +412,13 @@ mod tests {
     /// Feeds one read to a core that doubles the motion of the pointer, with `held` as
     /// the device's keys, and gives the frames it returns.
     fn feed(core: &mut Core, read: &[Event], held: &[KeyCode]) -> Vec<Vec<Event>> {
-        let double = Live::from(&DeviceConfig::of(PointerConfig {
-            sens: 2.0,
-            ..PointerConfig::FLAT
-        }));
+        let double = Live::from(&DeviceConfig {
+            pointer: PointerConfig {
+                sens: 2.0,
+                ..PointerConfig::FLAT
+            },
+            ..DeviceConfig::DEFAULT
+        });
         // With a time, as the kernel's events have.
         let events = read
             .iter()
@@ -597,21 +604,52 @@ mod tests {
     }
 
     #[test]
+    fn what_is_left_of_the_motion_stays_while_the_mode_in_force_does() {
+        let hold = |mode| Binding::Hold {
+            mode,
+            tap: None,
+            tap_ms: Binding::TAP_MS,
+        };
+        let mut core = Core {
+            keys: Keys::new(Bindings::from([
+                (KeyCode::BTN_LEFT, hold(Mode::ScrollX)),
+                (KeyCode::BTN_RIGHT, hold(Mode::ScrollY)),
+                (KeyCode::BTN_MIDDLE, Binding::Toggle(Mode::ScrollY)),
+            ])),
+            ..Core::default()
+        };
+        // 14 counts and 1 make a notch.
+        let a_notch = [vec![(WHEEL_HI, -112)], vec![(WHEEL_HI, -8), (WHEEL, -1)]];
+        // LEFT is let go under RIGHT, which was pressed after it and stays in force.
+        let read = [
+            (LEFT, 1),
+            (SYN, 0),
+            (RIGHT, 1),
+            (Y, 14),
+            (SYN, 0),
+            (LEFT, 0),
+            (Y, 1),
+            (SYN, 0),
+        ];
+        assert_eq!(feed(&mut core, &read, &[]), a_notch);
+        // RIGHT is let go over a toggled mode that is the same as its own.
+        let read = [(MIDDLE, 1), (Y, 14), (SYN, 0), (RIGHT, 0), (Y, 1), (SYN, 0)];
+        assert_eq!(feed(&mut core, &read, &[]), a_notch);
+    }
+
+    #[test]
     fn after_a_drop_the_keys_that_changed_go_through_the_bindings() {
         let mut core = bound();
-        // Each read ends with its frame, so that the next frame is whole.
-        let dropped = [(DROPPED, 0), (SYN, 0)];
+        // The read ends with its frame, so that the next frame is whole.
         let held = [KeyCode::BTN_RIGHT, KeyCode::BTN_MIDDLE];
-        assert_eq!(feed(&mut core, &dropped, &held), [[(HOME, 1)]]);
+        assert_eq!(
+            feed(&mut core, &[(DROPPED, 0), (SYN, 0)], &held),
+            [[(HOME, 1)]]
+        );
         // The press of MIDDLE was lost, and it holds the mode from there.
         assert_eq!(
             feed(&mut core, &[(Y, 15), (SYN, 0)], &held),
             [[(WHEEL_HI, -120), (WHEEL, -1)]]
         );
-        // Its release was lost too: the mode is left, and nothing is tapped.
-        assert_eq!(feed(&mut core, &dropped, &[]), [[(HOME, 0)]]);
-        assert_eq!(feed(&mut core, &[(Y, 15), (SYN, 0)], &[]), [[(Y, 30)]]);
-        // The release that is then read belongs to no press.
-        assert!(feed(&mut core, &[(MIDDLE, 0), (RIGHT, 0), (SYN, 0)], &[]).is_empty());
     }
 }

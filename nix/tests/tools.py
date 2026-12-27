@@ -89,10 +89,11 @@ def collect(fifo, phys_name, out_name, commands):
     phys = find(phys_name)
     devs = {"phys": phys, "out": find(out_name, phys)}
     result = {k: {"frames": [], "keys": [], "wheel": []} for k in devs}
-    wheels = {e.REL_WHEEL: 1, e.REL_HWHEEL: 1, e.REL_WHEEL_HI_RES: 120, e.REL_HWHEEL_HI_RES: 120}
+    wheels = (e.REL_WHEEL, e.REL_HWHEEL, e.REL_WHEEL_HI_RES, e.REL_HWHEEL_HI_RES)
     cur = {k: [0, 0] for k in devs}
     # A wheel click that this run alone sends: once it comes out, all before it has. It
-    # turns upwards, so the commands must turn or scroll downwards, or sideways.
+    # turns upwards, and so does nothing else: the commands must turn or scroll downwards,
+    # or sideways, and a mark that an earlier run sent may still come.
     mark = os.getpid() % 127 + 1
     with open(fifo, "w") as f:
         for c in commands:
@@ -126,9 +127,8 @@ def collect(fifo, phys_name, out_name, commands):
                     elif ev.type == e.EV_REL and ev.code == e.REL_Y:
                         cur[k][1] += ev.value
                     elif ev.type == e.EV_REL and ev.code in wheels:
-                        vertical = ev.code in (e.REL_WHEEL, e.REL_WHEEL_HI_RES)
-                        if vertical and ev.value == mark * wheels[ev.code]:
-                            done = done or (k == "out" and ev.code == e.REL_WHEEL)
+                        if ev.code in (e.REL_WHEEL, e.REL_WHEEL_HI_RES) and ev.value > 0:
+                            done = done or (k, ev.code, ev.value) == ("out", e.REL_WHEEL, mark)
                         else:
                             result[k]["wheel"].append([ev.code, ev.value])
     print(json.dumps(result))

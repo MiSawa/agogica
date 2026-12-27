@@ -1,4 +1,4 @@
-use crate::config::{self, DeviceConfig, KEYS, Resolved};
+use crate::config::{self, DeviceConfig, Resolved, TUNABLE};
 use crate::curve::PointerConfig;
 use toml::{Table, Value};
 
@@ -14,17 +14,6 @@ const SPEEDS: [f64; 11] = [
 
 fn text(v: Option<&Value>) -> String {
     v.map_or("none".into(), Value::to_string)
-}
-
-/// A value on one line, as a settings file may have it: a binding can be a table.
-fn inline(v: &Value) -> String {
-    match v {
-        Value::Table(t) => {
-            let pairs: Vec<String> = t.iter().map(|(k, v)| format!("{k} = {v}")).collect();
-            format!("{{ {} }}", pairs.join(", "))
-        }
-        other => other.to_string(),
-    }
 }
 
 fn nix(v: &Value) -> String {
@@ -47,17 +36,16 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
     let (base, now) = (r.base.full(), r.settings.full());
     // Also what a change of mode took the value of.
     let marked = |key: &str| r.changes.contains_key(key) || base.get(key) != now.get(key);
-    let in_file = r.settings.tunable();
-    let keys = KEYS.iter().copied().filter(|key| match format {
+    let in_file = r.settings.non_default();
+    let bound = now.keys().map(String::as_str);
+    let listed = TUNABLE.iter().copied();
+    let keys = listed.chain(bound.filter(|key| key.starts_with("keys.")));
+    let keys = keys.filter(|key| match format {
         _ if changed => marked(key),
         None => base.contains_key(*key) || now.contains_key(*key),
         // A whole file leaves the defaults out.
         Some(_) => in_file.contains_key(*key),
     });
-    let bindings = match changed {
-        true => Table::new(),
-        false => config::keys_table(&r.settings.keys),
-    };
     match format {
         None => {
             let mut out = match r.changes.len() {
@@ -73,10 +61,6 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
                 let value = text(now.get(key));
                 out.push_str(&format!("{mark} {key:<16}  {value}{configured}\n"));
             }
-            for (key, binding) in &bindings {
-                let (key, binding) = (format!("keys.{key}"), inline(binding));
-                out.push_str(&format!("  {key:<16}  {binding}\n"));
-            }
             out
         }
         // A file cannot say that a key has no value. Those that lost theirs belong to
@@ -84,11 +68,7 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
         Some(Format::Toml) => {
             let value = |key: &str| Some((key.to_string(), now.get(key)?.clone()));
             let flat: Table = keys.filter_map(value).collect();
-            let mut file = config::nest(&flat);
-            if !bindings.is_empty() {
-                file.insert("keys".into(), bindings.into());
-            }
-            config::file_text(&file)
+            config::file_text(&config::nest(&flat))
         }
         Some(Format::Nix) => {
             let option = match name {
@@ -97,25 +77,20 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
             };
             let keys: Vec<&str> = keys.collect();
             // Only the tables that have a line.
-            let table = |name: &str, lines: String| match lines.is_empty() {
-                true => String::new(),
-                false => format!("  {name} = {{\n{lines}  }};\n"),
-            };
             let part = |part: &str| {
                 let line = |key: &&str| {
                     let name = key.strip_prefix(part)?.strip_prefix('.')?;
                     let value = now.get(*key).map_or("null".into(), nix);
                     Some(format!("    {name} = {value};\n"))
                 };
-                table(part, keys.iter().filter_map(line).collect())
+                let lines: String = keys.iter().filter_map(line).collect();
+                match lines.is_empty() {
+                    true => String::new(),
+                    false => format!("  {part} = {{\n{lines}  }};\n"),
+                }
             };
-            let binding = |(key, v): (&String, &Value)| format!("    {key} = {};\n", nix(v));
-            format!(
-                "{option} = {{\n{}{}{}}};\n",
-                part("pointer"),
-                part("scroll"),
-                table("keys", bindings.iter().map(binding).collect())
-            )
+            let parts = ["pointer", "scroll", "keys"].map(part).concat();
+            format!("{option} = {{\n{parts}}};\n")
         }
     }
 }
@@ -123,7 +98,7 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
 /// What `try` changed, a line for each key.
 pub fn changes(old: &DeviceConfig, new: &DeviceConfig) -> String {
     let (old, new) = (old.full(), new.full());
-    let differing = KEYS.iter().filter(|key| old.get(**key) != new.get(**key));
+    let differing = TUNABLE.iter().filter(|key| old.get(**key) != new.get(**key));
     let line = |key: &&str| {
         format!(
             "{key}  {} -> {}\n",
@@ -183,7 +158,10 @@ mod tests {
 
     /// The example settings with the temporary changes of this override.
     fn resolved(file: &str) -> Resolved {
-        let base = DeviceConfig::of(PointerConfig::example_trackball());
+        let base = DeviceConfig {
+            pointer: PointerConfig::example_trackball(),
+            ..DeviceConfig::DEFAULT
+        };
         Resolved::new(base, changes_of(file)).unwrap()
     }
 

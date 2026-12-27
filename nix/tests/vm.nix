@@ -11,7 +11,7 @@ testers.runNixOSTest {
   name = "agogica";
 
   nodes.machine =
-    { lib, ... }:
+    { lib, pkgs, ... }:
     {
       imports = [ ../nixos/module.nix ];
       services.agogica = {
@@ -46,7 +46,10 @@ testers.runNixOSTest {
         nodev.configuration.services.agogica.devices = lib.mkForce { };
       };
       boot.kernelModules = [ "uhid" ];
-      environment.systemPackages = [ py ];
+      environment.systemPackages = [
+        py
+        pkgs.libinput
+      ];
       programs.zsh.enable = true;
       users.users.alice = {
         isNormalUser = true;
@@ -182,6 +185,24 @@ testers.runNixOSTest {
         # In either order: the kernel sends it for a HID wheel, and agogica adds it otherwise.
         r = collect("wheel -3")
         assert sorted(r["out"]["wheel"]) == [[REL_WHEEL, -3], [REL_WHEEL_HI_RES, -360]], r
+
+    with subtest("libinput scrolls by the motion under a held button, and by the mouse's wheel"):
+        # The fake mouse is a HID one, for whose wheel the kernel sends the high-resolution
+        # event itself. That agogica adds it for a wheel without one is tested in daemon.rs
+        # (a_wheel_whose_high_resolution_only_the_clone_has_gets_it_added).
+        clone = node("agogica test")
+        machine.succeed(
+            "systemd-run --unit=libinput-reader -p StandardOutput=file:/tmp/libinput "
+            f"stdbuf -oL /run/current-system/sw/bin/libinput debug-events --device /dev/input/{clone}"
+        )
+        machine.wait_until_succeeds("grep -F DEVICE_ADDED /tmp/libinput", timeout=SOON)
+        collect("btn 4", "move 0 30", "btn 0", "wheel -1")
+        # Downwards only, which leaves the marks out: degrees, then units of 120 a notch.
+        down = "grep -F POINTER_SCROLL_WHEEL /tmp/libinput | grep -o 'vert [0-9.]*/[0-9.]*'"
+        machine.wait_until_succeeds(f'test "$({down} | wc -l)" -ge 2', timeout=SOON)
+        scrolled = machine.succeed(down).split("\n")[:2]
+        assert scrolled == ["vert 30.00/240.0", "vert 15.00/120.0"], machine.succeed("cat /tmp/libinput")
+        machine.succeed("systemctl stop libinput-reader")
 
     with subtest("the default curve leaves an absolute pointer alone"):
         tablet = node("QEMU QEMU USB Tablet")

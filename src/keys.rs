@@ -48,7 +48,8 @@ struct Hold {
     key: KeyCode,
     mode: Mode,
     since_us: u64,
-    /// The path of the motion since the press, in notches.
+    /// The path of the motion since the press, in notches. Infinite when the key can
+    /// no longer tap.
     travelled: f64,
 }
 
@@ -65,7 +66,6 @@ pub struct Keys {
     /// In the order they were pressed: the mode of the last is in force.
     holds: Vec<Hold>,
     toggled: Option<Mode>,
-    entered: bool,
     /// The taps that are pressed and wait for their release.
     tapped: Vec<KeyCode>,
 }
@@ -88,12 +88,6 @@ impl Keys {
         self.holds.last().map(|hold| hold.mode).or(self.toggled)
     }
 
-    /// Whether a key changed the mode since this was last asked. A mode that is entered
-    /// starts with nothing left of the motion before.
-    pub fn entered(&mut self) -> bool {
-        std::mem::take(&mut self.entered)
-    }
-
     /// Counts motion that a mode took, in notches, against the taps of the held keys.
     pub fn moved(&mut self, notches: f64) {
         for hold in &mut self.holds {
@@ -103,38 +97,6 @@ impl Keys {
 
     /// Takes one key event of the device, at `t_us`, and adds what the clone gets for it.
     pub fn key(&mut self, key: KeyCode, value: i32, t_us: u64, out: &mut Vec<InputEvent>) {
-        self.event(key, value, t_us, true, out);
-    }
-
-    /// Takes the keys that the device holds down when events were lost, and adds what
-    /// the clone gets for those that changed unseen.
-    pub fn sync(&mut self, now: &AttributeSetRef<KeyCode>, t_us: u64, out: &mut Vec<InputEvent>) {
-        let differs = |key: &KeyCode| now.contains(*key) != self.down.contains(*key);
-        let either = self.down.iter().chain(now.iter());
-        let changed: Vec<KeyCode> = either.filter(differs).collect();
-        for key in changed {
-            self.event(key, now.contains(key) as i32, t_us, false, out);
-        }
-    }
-
-    /// Adds the releases of the taps. They go in a frame of their own, after the one with
-    /// the presses: a press and a release in one frame may be read as no press.
-    pub fn release_taps(&mut self, out: &mut Vec<InputEvent>) {
-        for tap in std::mem::take(&mut self.tapped) {
-            self.release(tap, out);
-        }
-    }
-
-    /// `seen` is false when only the key's state tells of the event. Whether the key
-    /// moved in between, or when it was let go, is then unknown, so it makes no tap.
-    fn event(
-        &mut self,
-        key: KeyCode,
-        value: i32,
-        t_us: u64,
-        seen: bool,
-        out: &mut Vec<InputEvent>,
-    ) {
         // A press of a key that is down changes nothing, and neither does a release or a
         // repeat of one whose press was never seen, as of one held since before the start.
         if self.down.contains(key) == (value == 1) {
@@ -145,44 +107,56 @@ impl Keys {
             1 => self.down.insert(key),
             _ => {}
         }
-        let to = match self.bindings.get(&key).copied() {
-            None => key,
-            Some(Binding::Key(to)) => to,
-            Some(Binding::Hold { mode, tap, tap_ms }) => {
-                if value == 1 {
-                    self.holds.push(Hold {
-                        key,
-                        mode,
-                        since_us: t_us,
-                        travelled: 0.0,
-                    });
-                    self.entered = true;
-                } else if value == 0
-                    && let Some(i) = self.holds.iter().position(|hold| hold.key == key)
-                {
-                    let hold = self.holds.remove(i);
-                    self.entered = true;
-                    let quick = t_us.saturating_sub(hold.since_us) <= u64::from(tap_ms) * 1000;
-                    if let Some(tap) = tap.filter(|_| seen && quick && hold.travelled < 1.0) {
-                        self.press(tap, out);
-                        self.tapped.push(tap);
-                    }
+        let bound = self.bindings.get(&key).copied();
+        match (bound.unwrap_or(Binding::Key(key)), value) {
+            (Binding::Key(to), 0) => self.release(to, out),
+            (Binding::Key(to), 1) => self.press(to, out),
+            (Binding::Key(to), _) => out.push(key_event(to, value)),
+            (Binding::Hold { mode, .. }, 1) => self.holds.push(Hold {
+                key,
+                mode,
+                since_us: t_us,
+                travelled: 0.0,
+            }),
+            (Binding::Hold { tap, tap_ms, .. }, 0) => {
+                let Some(i) = self.holds.iter().position(|hold| hold.key == key) else {
+                    return;
+                };
+                let hold = self.holds.remove(i);
+                let quick = t_us.saturating_sub(hold.since_us) <= u64::from(tap_ms) * 1000;
+                if let Some(tap) = tap.filter(|_| quick && hold.travelled < 1.0) {
+                    self.press(tap, out);
+                    self.tapped.push(tap);
                 }
-                return;
             }
-            Some(Binding::Toggle(mode)) => {
-                // Not on a repeat, which would leave the mode again.
-                if value == 1 {
-                    self.toggled = Some(mode).filter(|_| self.toggled != Some(mode));
-                    self.entered = true;
-                }
-                return;
+            // Not on a repeat, which would leave the mode again.
+            (Binding::Toggle(mode), 1) => {
+                self.toggled = Some(mode).filter(|_| self.toggled != Some(mode));
             }
-        };
-        match value {
-            0 => self.release(to, out),
-            1 => self.press(to, out),
-            _ => out.push(key_event(to, value)),
+            _ => {}
+        }
+    }
+
+    /// Takes the keys that the device holds down when events were lost, and adds what
+    /// the clone gets for those that changed unseen. A key that was held before the loss
+    /// taps no more: whether it was let go and pressed again in between is unknown.
+    pub fn sync(&mut self, now: &AttributeSetRef<KeyCode>, t_us: u64, out: &mut Vec<InputEvent>) {
+        for hold in &mut self.holds {
+            hold.travelled = f64::INFINITY;
+        }
+        let differs = |key: &KeyCode| now.contains(*key) != self.down.contains(*key);
+        let either = self.down.iter().chain(now.iter());
+        let changed: Vec<KeyCode> = either.filter(differs).collect();
+        for key in changed {
+            self.key(key, now.contains(key) as i32, t_us, out);
+        }
+    }
+
+    /// Adds the releases of the taps. They go in a frame of their own, after the one with
+    /// the presses: a press and a release in one frame may be read as no press.
+    pub fn release_taps(&mut self, out: &mut Vec<InputEvent>) {
+        for tap in std::mem::take(&mut self.tapped) {
+            self.release(tap, out);
         }
     }
 
@@ -305,10 +279,8 @@ mod tests {
     #[test]
     fn a_held_key_sends_nothing_and_its_mode_is_in_force_until_it_is_let_go() {
         let k = &mut keys();
-        assert!(!k.entered());
         assert!(key(k, EXTRA, 1, 0).is_empty());
         assert_eq!(k.mode(), Some(Mode::ScrollY));
-        assert!(k.entered() && !k.entered());
         assert!(key(k, EXTRA, 2, 250).is_empty());
         assert!(key(k, EXTRA, 0, 500).is_empty());
         assert_eq!(k.mode(), None);
@@ -344,12 +316,10 @@ mod tests {
     fn each_press_of_a_toggle_enters_or_leaves_and_a_repeat_does_neither() {
         let k = &mut keys();
         assert!(key(k, TASK, 1, 0).is_empty());
-        assert!(k.entered());
         for (value, t_ms) in [(2, 250), (2, 280), (0, 300)] {
             assert!(key(k, TASK, value, t_ms).is_empty());
             assert_eq!(k.mode(), Some(Mode::Scroll));
         }
-        assert!(!k.entered());
         assert!(key(k, TASK, 1, 400).is_empty());
         assert_eq!(k.mode(), None);
         assert!(key(k, TASK, 0, 500).is_empty());
@@ -376,12 +346,11 @@ mod tests {
         let k = &mut keys();
         key(k, TASK, 1, 0);
         key(k, TASK, 0, 10);
-        assert!(k.entered());
         key(k, EXTRA, 1, 1000);
-        assert_eq!((k.mode(), k.entered()), (Some(Mode::ScrollY), true));
+        assert_eq!(k.mode(), Some(Mode::ScrollY));
         k.moved(2.0);
         assert!(key(k, EXTRA, 0, 1010).is_empty());
-        assert_eq!((k.mode(), k.entered()), (Some(Mode::Scroll), true));
+        assert_eq!(k.mode(), Some(Mode::Scroll));
         // Leaving the toggled mode under a held key shows when the key is let go.
         key(k, EXTRA, 1, 2000);
         key(k, TASK, 1, 2010);
@@ -418,10 +387,24 @@ mod tests {
     fn a_lost_press_of_a_held_key_starts_the_hold_from_there() {
         let k = &mut keys();
         assert!(sync(k, &[EXTRA], 1000).is_empty());
-        assert_eq!((k.mode(), k.entered()), (Some(Mode::ScrollY), true));
+        assert_eq!(k.mode(), Some(Mode::ScrollY));
         assert_eq!(key(k, EXTRA, 0, 1100), [(MIDDLE, 1)]);
         assert_eq!(released_taps(k), [(MIDDLE, 0)]);
         assert!(sync(k, &[EXTRA], 2000).is_empty());
         assert!(key(k, EXTRA, 0, 2201).is_empty());
+    }
+
+    #[test]
+    fn a_key_held_while_events_were_lost_holds_its_mode_and_taps_no_more() {
+        let k = &mut keys();
+        key(k, EXTRA, 1, 1000);
+        assert!(sync(k, &[EXTRA], 1010).is_empty());
+        assert_eq!(k.mode(), Some(Mode::ScrollY));
+        assert!(key(k, EXTRA, 0, 1020).is_empty());
+        assert_eq!(k.mode(), None);
+        assert!(released_taps(k).is_empty());
+        // The next press is seen whole.
+        key(k, EXTRA, 1, 2000);
+        assert_eq!(key(k, EXTRA, 0, 2010), [(MIDDLE, 1)]);
     }
 }
