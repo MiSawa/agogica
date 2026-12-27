@@ -40,17 +40,30 @@ pub fn override_path(name: &str) -> PathBuf {
 }
 
 fn ensure(ok: bool, key: &str, rule: &str) -> Result<(), String> {
-    if ok { Ok(()) } else { Err(format!("{key}: {rule}")) }
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("{key}: {rule}"))
+    }
 }
 
 fn number(v: &Value, key: &str) -> Result<f64, String> {
     let x = match v {
         Value::Float(f) => *f,
         Value::Integer(i) => *i as f64,
-        other => return Err(format!("{key}: expected a number, got {}", other.type_str())),
+        other => {
+            return Err(format!(
+                "{key}: expected a number, got {}",
+                other.type_str()
+            ));
+        }
     };
     ensure(x.is_finite(), key, "must be finite")?;
-    ensure(x <= MAX_NUMBER, key, &format!("must be at most {MAX_NUMBER:e}"))?;
+    ensure(
+        x <= MAX_NUMBER,
+        key,
+        &format!("must be at most {MAX_NUMBER:e}"),
+    )?;
     // Not -0.0, which Nix cannot read back.
     Ok(if x == 0.0 { 0.0 } else { x })
 }
@@ -71,7 +84,11 @@ fn positive(t: &mut Table, key: &str, default: Option<f64>) -> Result<f64, Strin
 
 fn angle(t: &mut Table, key: &str) -> Result<f64, String> {
     let x = take(t, key, Some(0.0))?;
-    ensure(x.abs() <= MAX_ANGLE, key, &format!("must be from -{MAX_ANGLE} to {MAX_ANGLE} degrees"))?;
+    ensure(
+        x.abs() <= MAX_ANGLE,
+        key,
+        &format!("must be from -{MAX_ANGLE} to {MAX_ANGLE} degrees"),
+    )?;
     Ok(x)
 }
 
@@ -84,8 +101,14 @@ impl PointerConfig {
             None => return Err("mode: missing".into()),
         };
         let sens = positive(t, "sens", None)?;
-        let (sens_x, sens_y) = (positive(t, "sens_x", Some(1.0))?, positive(t, "sens_y", Some(1.0))?);
-        let (domain_x, domain_y) = (positive(t, "domain_x", Some(1.0))?, positive(t, "domain_y", Some(1.0))?);
+        let (sens_x, sens_y) = (
+            positive(t, "sens_x", Some(1.0))?,
+            positive(t, "sens_y", Some(1.0))?,
+        );
+        let (domain_x, domain_y) = (
+            positive(t, "domain_x", Some(1.0))?,
+            positive(t, "domain_y", Some(1.0))?,
+        );
         let (angle_x, angle_y) = (angle(t, "angle_x")?, angle(t, "angle_y")?);
         // The determinant of the matrix is cos(angle_x - angle_y), which also covers
         // pairs like 179 and -179 that are 2 degrees apart.
@@ -101,21 +124,36 @@ impl PointerConfig {
                 let offset = take(t, "offset", None)?;
                 ensure(offset >= 0.0, "offset", "must not be negative")?;
                 let cap = t.remove("cap").map(|v| number(&v, "cap")).transpose()?;
-                ensure(cap.is_none_or(|c| c >= 1.0), "cap", "must be at least 1 (a gain of 1 is no acceleration)")?;
+                ensure(
+                    cap.is_none_or(|c| c >= 1.0),
+                    "cap",
+                    "must be at least 1 (a gain of 1 is no acceleration)",
+                )?;
                 Curve::Linear { accel, offset, cap }
             }
             "lut" => {
                 let step = take(t, "step", None)?;
-                ensure(step >= MIN_STEP, "step", &format!("must be at least {MIN_STEP:e}"))?;
+                ensure(
+                    step >= MIN_STEP,
+                    "step",
+                    &format!("must be at least {MIN_STEP:e}"),
+                )?;
                 let points = match t.remove("points") {
-                    Some(Value::Array(a)) => a.iter().map(|p| number(p, "points")).collect::<Result<Vec<f64>, String>>()?,
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .map(|p| number(p, "points"))
+                        .collect::<Result<Vec<f64>, String>>()?,
                     Some(_) => return Err("points: expected an array".into()),
                     None => return Err("points: missing".into()),
                 };
                 ensure(points.len() >= 2, "points", "need at least 2 points")?;
                 // From 0 and never down, so none is negative.
                 ensure(points[0] == 0.0, "points", "the first point must be 0")?;
-                ensure(points.windows(2).all(|w| w[0] <= w[1]), "points", "must not decrease")?;
+                ensure(
+                    points.windows(2).all(|w| w[0] <= w[1]),
+                    "points",
+                    "must not decrease",
+                )?;
                 Curve::Lut { step, points }
             }
             other => return Err(format!("mode: unknown mode {other:?} (linear or lut)")),
@@ -123,7 +161,16 @@ impl PointerConfig {
         if let Some(k) = t.keys().next() {
             return Err(format!("{k}: unknown key for mode {mode}"));
         }
-        Ok(PointerConfig { sens, sens_x, sens_y, domain_x, domain_y, angle_x, angle_y, curve })
+        Ok(PointerConfig {
+            sens,
+            sens_x,
+            sens_y,
+            domain_x,
+            domain_y,
+            angle_x,
+            angle_y,
+            curve,
+        })
     }
 
     /// Every key but those of the curve, which a new mode replaces.
@@ -159,7 +206,10 @@ impl PointerConfig {
             Curve::Lut { step, points } => {
                 put("mode", "lut".into());
                 put("step", (*step).into());
-                put("points", Value::Array(points.iter().map(|p| Value::Float(*p)).collect()));
+                put(
+                    "points",
+                    Value::Array(points.iter().map(|p| Value::Float(*p)).collect()),
+                );
             }
         }
         t
@@ -178,7 +228,9 @@ impl DeviceConfig {
             return Err(format!("{k}: unknown key outside [pointer]"));
         }
         let pointer = match t.get("pointer") {
-            Some(Value::Table(p)) => PointerConfig::from_table(p).map_err(|e| format!("pointer.{e}"))?,
+            Some(Value::Table(p)) => {
+                PointerConfig::from_table(p).map_err(|e| format!("pointer.{e}"))?
+            }
             Some(_) => return Err("pointer: expected a table".into()),
             None => return Err("pointer: missing".into()),
         };
@@ -195,14 +247,19 @@ impl DeviceConfig {
 /// links by design (NixOS links /etc into the store), and not for those others can place.
 fn read(path: &Path, follow: bool) -> io::Result<DeviceConfig> {
     let flags = libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW };
-    let file = fs::OpenOptions::new().read(true).custom_flags(flags).open(path)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("not a regular file"));
     }
     let mut text = String::new();
     file.take(MAX_FILE_LEN + 1).read_to_string(&mut text)?;
     if text.len() as u64 > MAX_FILE_LEN {
-        return Err(io::Error::other(format!("larger than {MAX_FILE_LEN} bytes")));
+        return Err(io::Error::other(format!(
+            "larger than {MAX_FILE_LEN} bytes"
+        )));
     }
     let table = text.parse::<Table>().map_err(io::Error::other)?;
     DeviceConfig::from_table(&table).map_err(io::Error::other)
@@ -225,12 +282,22 @@ pub struct Effective {
 pub fn effective(name: &str) -> Result<Effective, String> {
     let path = override_path(name);
     let ignored = match read(&path, false) {
-        Ok(settings) => return Ok(Effective { settings, source: Source::Override, ignored: None }),
+        Ok(settings) => {
+            return Ok(Effective {
+                settings,
+                source: Source::Override,
+                ignored: None,
+            });
+        }
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => Some(format!("{}: {e}", path.display())),
     };
     let settings = read_settings(&base_path(name))?;
-    Ok(Effective { settings, source: Source::Base, ignored })
+    Ok(Effective {
+        settings,
+        source: Source::Base,
+        ignored,
+    })
 }
 
 /// The value of a `try` argument: one TOML value, a bare word as a string (`mode=lut`),
@@ -249,7 +316,9 @@ fn value(text: &str) -> Result<Option<Value>, String> {
 pub fn merge(current: &DeviceConfig, args: &[String]) -> Result<DeviceConfig, String> {
     let mut changes: Vec<(&str, Option<Value>)> = Vec::new();
     for a in args {
-        let (k, v) = a.split_once('=').ok_or_else(|| format!("{a:?}: expected pointer.key=value"))?;
+        let (k, v) = a
+            .split_once('=')
+            .ok_or_else(|| format!("{a:?}: expected pointer.key=value"))?;
         let key = k
             .trim()
             .strip_prefix("pointer.")
@@ -258,17 +327,29 @@ pub fn merge(current: &DeviceConfig, args: &[String]) -> Result<DeviceConfig, St
         if changes.iter().any(|(given, _)| *given == key) {
             return Err(format!("pointer.{key}: given twice"));
         }
-        changes.push((key, value(v.trim()).map_err(|e| format!("pointer.{key}: {e}"))?));
+        changes.push((
+            key,
+            value(v.trim()).map_err(|e| format!("pointer.{key}: {e}"))?,
+        ));
     }
-    let new_mode = changes.iter().find(|(key, _)| *key == "mode").and_then(|(_, v)| v.as_ref()?.as_str());
+    let new_mode = changes
+        .iter()
+        .find(|(key, _)| *key == "mode")
+        .and_then(|(_, v)| v.as_ref()?.as_str());
     let mut table = match (new_mode, &current.pointer.curve) {
-        (None, _) | (Some("linear"), Curve::Linear { .. }) | (Some("lut"), Curve::Lut { .. }) => current.pointer.to_table(),
+        (None, _) | (Some("linear"), Curve::Linear { .. }) | (Some("lut"), Curve::Lut { .. }) => {
+            current.pointer.to_table()
+        }
         _ => current.pointer.table_without_curve(),
     };
     for (key, v) in changes {
         match v {
             Some(v) => table.insert(key.to_string(), v),
-            None => Some(table.remove(key).ok_or_else(|| format!("pointer.{key}: not set"))?),
+            None => Some(
+                table
+                    .remove(key)
+                    .ok_or_else(|| format!("pointer.{key}: not set"))?,
+            ),
         };
     }
     let pointer = PointerConfig::from_table(&table).map_err(|e| format!("pointer.{e}"))?;
@@ -283,7 +364,10 @@ pub fn write_override(name: &str, s: &DeviceConfig) -> Result<(), String> {
     let tmp = path.with_file_name(format!(".{name}.{random:016x}.tmp"));
     let text = toml::to_string(&s.to_table()).map_err(|e| e.to_string())?;
     let result = (|| -> io::Result<()> {
-        let mut f = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+        let mut f = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.set_permissions(fs::Permissions::from_mode(0o644))?;
         f.sync_all()?;
@@ -334,7 +418,9 @@ pub fn to_nix(s: &PointerConfig) -> String {
 
 pub fn describe(s: &PointerConfig) -> String {
     let mut out = String::from("  input speed   output speed   multiplier\n");
-    for v in [0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0] {
+    for v in [
+        0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0,
+    ] {
         out.push_str(&format!(
             "{v:>9} {:>14.3} {:>12.3}\n",
             s.sens * s.curve.output_speed(v),
@@ -372,7 +458,9 @@ mod tests {
     }
 
     fn base() -> DeviceConfig {
-        DeviceConfig { pointer: PointerConfig::gameball() }
+        DeviceConfig {
+            pointer: PointerConfig::gameball(),
+        }
     }
 
     fn args(a: &[&str]) -> Vec<String> {
@@ -430,23 +518,53 @@ mod tests {
         let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\ndomain_x=0.5").unwrap();
         assert_eq!((s.domain_x, s.domain_y), (0.5, 1.0));
         assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
-        for bad in ["sens_x=0", "sens_y=-1", "sens_x=nan", "sens_y='2'", "domain_x=0", "domain_y=-1"] {
-            assert!(parse(&format!("mode='linear'\nsens=1\naccel=0\noffset=0\n{bad}")).is_err(), "{bad}");
+        for bad in [
+            "sens_x=0",
+            "sens_y=-1",
+            "sens_x=nan",
+            "sens_y='2'",
+            "domain_x=0",
+            "domain_y=-1",
+        ] {
+            assert!(
+                parse(&format!("mode='linear'\nsens=1\naccel=0\noffset=0\n{bad}")).is_err(),
+                "{bad}"
+            );
         }
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,1]\nsens_x=2").is_ok());
     }
 
     #[test]
     fn angles_default_to_zero_and_round_trip() {
-        assert!(PointerConfig::gameball().to_table().get("angle_x").is_none());
+        assert!(
+            PointerConfig::gameball()
+                .to_table()
+                .get("angle_x")
+                .is_none()
+        );
         let flat = "mode='linear'\nsens=1\naccel=0\noffset=0\n";
         let s = parse(&format!("{flat}angle_x=-10\nangle_y=3.5")).unwrap();
         assert_eq!((s.angle_x, s.angle_y), (-10.0, 3.5));
         assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);
-        for ok in ["angle_x=180\nangle_y=180", "angle_x=179\nangle_y=-179", "angle_x=45", "angle_y=-45", "angle_x=-20\nangle_y=25"] {
+        for ok in [
+            "angle_x=180\nangle_y=180",
+            "angle_x=179\nangle_y=-179",
+            "angle_x=45",
+            "angle_y=-45",
+            "angle_x=-20\nangle_y=25",
+        ] {
             assert!(parse(&format!("{flat}{ok}")).is_ok(), "{ok}");
         }
-        for bad in ["angle_x=181\nangle_y=180", "angle_y=-180.5\nangle_x=-180", "angle_x=46", "angle_x=90", "angle_y=-60", "angle_x=-30\nangle_y=30", "angle_x=nan", "angle_y='3'"] {
+        for bad in [
+            "angle_x=181\nangle_y=180",
+            "angle_y=-180.5\nangle_x=-180",
+            "angle_x=46",
+            "angle_x=90",
+            "angle_y=-60",
+            "angle_x=-30\nangle_y=30",
+            "angle_x=nan",
+            "angle_y='3'",
+        ] {
             assert!(parse(&format!("{flat}{bad}")).is_err(), "{bad}");
         }
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,1]\nangle_x=2").is_ok());
@@ -468,7 +586,12 @@ mod tests {
         let pointer = "[pointer]\nmode='linear'\nsens=1\naccel=0\noffset=0\n";
         let s = parse(pointer).unwrap();
         assert_eq!(DeviceConfig::from_table(&s.to_table()).unwrap(), s);
-        for bad in ["", "pointer=1", "mode='linear'\nsens=1\naccel=0\noffset=0", &format!("{pointer}[scroll]\nsens=1")] {
+        for bad in [
+            "",
+            "pointer=1",
+            "mode='linear'\nsens=1\naccel=0\noffset=0",
+            &format!("{pointer}[scroll]\nsens=1"),
+        ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
     }
@@ -480,7 +603,11 @@ mod tests {
         let at = |name: &str| dir.join(name);
         let settings = toml::to_string(&base().to_table()).unwrap();
         fs::write(at("good"), &settings).unwrap();
-        fs::write(at("huge"), format!("{settings}{}", "#\n".repeat(MAX_FILE_LEN as usize))).unwrap();
+        fs::write(
+            at("huge"),
+            format!("{settings}{}", "#\n".repeat(MAX_FILE_LEN as usize)),
+        )
+        .unwrap();
         std::os::unix::fs::symlink(at("good"), at("link")).unwrap();
         let fifo = std::ffi::CString::new(at("fifo").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
@@ -509,8 +636,20 @@ mod tests {
 
     #[test]
     fn try_with_a_new_mode_keeps_only_sens_and_axis_factors() {
-        let tilted = merge(&base(), &args(&["pointer.sens_y=1.5", "pointer.angle_x=-10"])).unwrap();
-        let s = merge(&tilted, &args(&["pointer.mode=lut", "pointer.step=1", "pointer.points=[0, 1, 3]"])).unwrap();
+        let tilted = merge(
+            &base(),
+            &args(&["pointer.sens_y=1.5", "pointer.angle_x=-10"]),
+        )
+        .unwrap();
+        let s = merge(
+            &tilted,
+            &args(&[
+                "pointer.mode=lut",
+                "pointer.step=1",
+                "pointer.points=[0, 1, 3]",
+            ]),
+        )
+        .unwrap();
         assert_eq!(s.pointer.to_table()["sens"].as_float(), Some(0.12));
         assert_eq!(s.pointer.sens_y, 1.5);
         assert_eq!((s.pointer.angle_x, s.pointer.angle_y), (-10.0, 0.0));
@@ -522,7 +661,10 @@ mod tests {
     #[test]
     fn try_removes_a_key_with_an_empty_value() {
         let uncapped = merge(&base(), &args(&["pointer.cap="])).unwrap();
-        assert_eq!(uncapped.pointer, PointerConfig::linear(0.12, 0.6, 1.6, None));
+        assert_eq!(
+            uncapped.pointer,
+            PointerConfig::linear(0.12, 0.6, 1.6, None)
+        );
         // Not set any more, and one that has to be there.
         assert!(merge(&uncapped, &args(&["pointer.cap="])).is_err());
         assert!(merge(&base(), &args(&["pointer.accel="])).is_err());
@@ -551,13 +693,23 @@ mod tests {
     #[test]
     fn the_table_includes_sens() {
         // 0.12 * (9.1 + 0.6 * 7.5^2 + 10 * (50 - 9.1)), past the knee at 9.1
-        let row = describe(&base().pointer).lines().find(|l| l.trim_start().starts_with("50 ")).unwrap().to_string();
-        assert_eq!(row.split_whitespace().collect::<Vec<_>>(), ["50", "54.222", "1.084"]);
+        let row = describe(&base().pointer)
+            .lines()
+            .find(|l| l.trim_start().starts_with("50 "))
+            .unwrap()
+            .to_string();
+        assert_eq!(
+            row.split_whitespace().collect::<Vec<_>>(),
+            ["50", "54.222", "1.084"]
+        );
     }
 
     #[test]
     fn show_names_the_option_the_settings_belong_to() {
-        assert_eq!(option_path("2nd-ergo"), "services.agogica.devices.\"2nd-ergo\"");
+        assert_eq!(
+            option_path("2nd-ergo"),
+            "services.agogica.devices.\"2nd-ergo\""
+        );
         assert_eq!(option_path("default"), "services.agogica.default");
     }
 
@@ -571,7 +723,15 @@ mod tests {
 
     #[test]
     fn nix_output_writes_small_numbers_without_an_exponent() {
-        let s = merge(&base(), &args(&["pointer.sens=5e-5", "pointer.accel=0", "pointer.angle_x=-2.5e-7"])).unwrap();
+        let s = merge(
+            &base(),
+            &args(&[
+                "pointer.sens=5e-5",
+                "pointer.accel=0",
+                "pointer.angle_x=-2.5e-7",
+            ]),
+        )
+        .unwrap();
         let n = to_nix(&s.pointer);
         for line in ["sens = 0.00005;", "accel = 0.0;", "angle_x = -0.00000025;"] {
             assert!(n.contains(line), "{n}");
@@ -581,15 +741,33 @@ mod tests {
     #[test]
     fn nix_output_has_floats() {
         let n = to_nix(&base().pointer);
-        assert!(n.contains("sens = 0.12;") && n.contains("cap = 10.0;") && n.contains("mode = \"linear\";"), "{n}");
-        let n = to_nix(&merge(&base(), &args(&["pointer.angle_x=-10", "pointer.angle_y=2.5"])).unwrap().pointer);
-        assert!(n.contains("angle_x = -10.0;") && n.contains("angle_y = 2.5;"), "{n}");
+        assert!(
+            n.contains("sens = 0.12;")
+                && n.contains("cap = 10.0;")
+                && n.contains("mode = \"linear\";"),
+            "{n}"
+        );
+        let n = to_nix(
+            &merge(
+                &base(),
+                &args(&["pointer.angle_x=-10", "pointer.angle_y=2.5"]),
+            )
+            .unwrap()
+            .pointer,
+        );
+        assert!(
+            n.contains("angle_x = -10.0;") && n.contains("angle_y = 2.5;"),
+            "{n}"
+        );
     }
 
     #[test]
     fn nix_output_has_no_negative_zero() {
         let s = parse("mode='lut'\nsens=1\nstep=1\npoints=[-0.0, 1]\nangle_x=-0.0").unwrap();
         let n = to_nix(&s);
-        assert!(n.contains("points = [ 0.0 1.0 ];") && !n.contains("-0.0"), "{n}");
+        assert!(
+            n.contains("points = [ 0.0 1.0 ];") && !n.contains("-0.0"),
+            "{n}"
+        );
     }
 }

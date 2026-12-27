@@ -86,11 +86,19 @@ impl PointerConfig {
         domain_y: 1.0,
         angle_x: 0.0,
         angle_y: 0.0,
-        curve: Curve::Linear { accel: 0.0, offset: 0.0, cap: None },
+        curve: Curve::Linear {
+            accel: 0.0,
+            offset: 0.0,
+            cap: None,
+        },
     };
 
     pub fn linear(sens: f64, accel: f64, offset: f64, cap: Option<f64>) -> PointerConfig {
-        PointerConfig { sens, curve: Curve::Linear { accel, offset, cap }, ..Self::FLAT }
+        PointerConfig {
+            sens,
+            curve: Curve::Linear { accel, offset, cap },
+            ..Self::FLAT
+        }
     }
 
     pub fn gameball() -> PointerConfig {
@@ -143,9 +151,17 @@ mod tests {
     #[test]
     fn curve_is_continuous_at_the_offset_and_knee() {
         let s = PointerConfig::gameball();
-        near(output_speed(&s, 1.6 - 1e-9), output_speed(&s, 1.6 + 1e-9), 1e-6);
+        near(
+            output_speed(&s, 1.6 - 1e-9),
+            output_speed(&s, 1.6 + 1e-9),
+            1e-6,
+        );
         let knee = 1.6 + (10.0 - 1.0) / (2.0 * 0.6);
-        near(output_speed(&s, knee - 1e-9), output_speed(&s, knee + 1e-9), 1e-6);
+        near(
+            output_speed(&s, knee - 1e-9),
+            output_speed(&s, knee + 1e-9),
+            1e-6,
+        );
     }
 
     #[test]
@@ -167,8 +183,15 @@ mod tests {
 
     #[test]
     fn lut_interpolates_and_extrapolates() {
-        let curve = Curve::Lut { step: 2.0, points: vec![0.0, 4.0, 6.0] };
-        let s = PointerConfig { sens: 2.0, curve, ..PointerConfig::FLAT };
+        let curve = Curve::Lut {
+            step: 2.0,
+            points: vec![0.0, 4.0, 6.0],
+        };
+        let s = PointerConfig {
+            sens: 2.0,
+            curve,
+            ..PointerConfig::FLAT
+        };
         near(output_speed(&s, 0.0), 0.0, 1e-9);
         near(output_speed(&s, 1.0), 4.0, 1e-9);
         near(output_speed(&s, 2.0), 8.0, 1e-9);

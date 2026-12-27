@@ -10,11 +10,23 @@ use std::process::ExitCode;
 
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
-    Run { name: String, node: String },
-    Try { name: String, assignments: Vec<String> },
-    Reset { name: String },
-    Show { name: String },
-    Check { file: PathBuf },
+    Run {
+        name: String,
+        node: String,
+    },
+    Try {
+        name: String,
+        assignments: Vec<String>,
+    },
+    Reset {
+        name: String,
+    },
+    Show {
+        name: String,
+    },
+    Check {
+        file: PathBuf,
+    },
 }
 
 fn device_names(dir: &Path, prefix: &str) -> Vec<(String, Option<String>)> {
@@ -111,9 +123,15 @@ fn real_main(command: Command) -> Result<(), String> {
         }
         Command::Reset { name } => config::remove_override(&name),
         Command::Show { name } => {
-            let config::Effective { settings, source, ignored } = config::effective(&name)?;
+            let config::Effective {
+                settings,
+                source,
+                ignored,
+            } = config::effective(&name)?;
             if let Some(why) = ignored {
-                eprintln!("agogica: the override is invalid, and `agogica reset {name}` removes it: {why}");
+                eprintln!(
+                    "agogica: the override is invalid, and `agogica reset {name}` removes it: {why}"
+                );
             }
             let file = match source {
                 config::Source::Base => config::base_path(&name),
@@ -160,13 +178,33 @@ mod tests {
     #[test]
     fn each_subcommand_takes_its_arguments() {
         let name = || "mx-ergo".to_string();
-        let assignments = vec!["pointer.sens=1".to_string(), "pointer.angle_x=-10".to_string()];
+        let assignments = vec![
+            "pointer.sens=1".to_string(),
+            "pointer.angle_x=-10".to_string(),
+        ];
         for (args, command) in [
-            (&["run", "mx-ergo", "/dev/input/event3"][..], Command::Run { name: name(), node: "/dev/input/event3".into() }),
-            (&["try", "mx-ergo", "pointer.sens=1", "pointer.angle_x=-10"], Command::Try { name: name(), assignments }),
+            (
+                &["run", "mx-ergo", "/dev/input/event3"][..],
+                Command::Run {
+                    name: name(),
+                    node: "/dev/input/event3".into(),
+                },
+            ),
+            (
+                &["try", "mx-ergo", "pointer.sens=1", "pointer.angle_x=-10"],
+                Command::Try {
+                    name: name(),
+                    assignments,
+                },
+            ),
             (&["reset", "mx-ergo"], Command::Reset { name: name() }),
             (&["show", "mx-ergo"], Command::Show { name: name() }),
-            (&["check", "a/b.toml"], Command::Check { file: "a/b.toml".into() }),
+            (
+                &["check", "a/b.toml"],
+                Command::Check {
+                    file: "a/b.toml".into(),
+                },
+            ),
         ] {
             assert_eq!(parse(args).unwrap(), command, "{args:?}");
         }
@@ -192,14 +230,23 @@ mod tests {
     #[test]
     fn an_invalid_device_name_is_named_in_the_error() {
         let message = error(&["show", "../x"]);
-        assert!(message.contains("invalid device name \"../x\""), "{message}");
+        assert!(
+            message.contains("invalid device name \"../x\""),
+            "{message}"
+        );
     }
 
     #[test]
     fn help_succeeds_for_every_subcommand() {
         for command in ["", "run", "try", "reset", "show", "check"] {
-            let args: Vec<&str> = [command, "--help"].into_iter().filter(|a| !a.is_empty()).collect();
-            assert!(matches!(parse(&args), Err(ParseFailure::Stdout(..))), "{args:?}");
+            let args: Vec<&str> = [command, "--help"]
+                .into_iter()
+                .filter(|a| !a.is_empty())
+                .collect();
+            assert!(
+                matches!(parse(&args), Err(ParseFailure::Stdout(..))),
+                "{args:?}"
+            );
         }
     }
 
@@ -214,8 +261,16 @@ mod tests {
         // Revision 1 is what nix/completion.zsh asks for.
         let offered = |word: &str| -> Vec<String> {
             let args = ["--bpaf-complete-rev=1", "show", word];
-            let reply = options(dir).run_inner(&args[..]).unwrap_err().unwrap_stdout();
-            reply.lines().filter_map(|l| l.split('\t').next()).filter(|v| !v.is_empty()).map(String::from).collect()
+            let reply = options(dir)
+                .run_inner(&args[..])
+                .unwrap_err()
+                .unwrap_stdout();
+            reply
+                .lines()
+                .filter_map(|l| l.split('\t').next())
+                .filter(|v| !v.is_empty())
+                .map(String::from)
+                .collect()
         };
         let (all, partial) = (offered(""), offered("mx"));
         std::fs::remove_dir_all(dir).unwrap();

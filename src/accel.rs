@@ -17,7 +17,8 @@ pub struct PointerTransform {
 impl From<&PointerConfig> for PointerTransform {
     fn from(c: &PointerConfig) -> Self {
         let (ax, ay) = (c.angle_x.to_radians(), c.angle_y.to_radians());
-        let turn_then_scale = |x: f64, y: f64| [x * ax.cos(), -x * ay.sin(), y * ax.sin(), y * ay.cos()];
+        let turn_then_scale =
+            |x: f64, y: f64| [x * ax.cos(), -x * ay.sin(), y * ax.sin(), y * ay.cos()];
         PointerTransform {
             speed: turn_then_scale(c.domain_x, c.domain_y),
             motion: turn_then_scale(c.sens * c.sens_x, c.sens * c.sens_y),
@@ -110,37 +111,80 @@ mod tests {
 
     #[test]
     fn carry_keeps_the_angle_in_slow_motion() {
-        let (sx, sy) = total(&transform(PointerConfig { angle_x: 10.0, angle_y: 10.0, ..FLAT }), (1, 0));
+        let (sx, sy) = total(
+            &transform(PointerConfig {
+                angle_x: 10.0,
+                angle_y: 10.0,
+                ..FLAT
+            }),
+            (1, 0),
+        );
         assert!((sx - 985).abs() <= 1, "x total {sx}");
         assert!((sy - 174).abs() <= 1, "y total {sy}");
     }
 
     #[test]
     fn axis_factors_scale_each_axis_after_the_curve() {
-        assert_eq!(first(PointerConfig { sens_x: 2.0, sens_y: 0.5, ..FLAT }, (10, 10)), (20, 5));
+        assert_eq!(
+            first(
+                PointerConfig {
+                    sens_x: 2.0,
+                    sens_y: 0.5,
+                    ..FLAT
+                },
+                (10, 10)
+            ),
+            (20, 5)
+        );
     }
 
     #[test]
     fn positive_angles_turn_the_motion_clockwise_on_screen() {
-        let quarter = || PointerConfig { angle_x: 90.0, angle_y: 90.0, ..FLAT };
+        let quarter = || PointerConfig {
+            angle_x: 90.0,
+            angle_y: 90.0,
+            ..FLAT
+        };
         assert_eq!(first(quarter(), (10, 0)), (0, 10));
         assert_eq!(first(quarter(), (0, 10)), (-10, 0));
-        assert_eq!(first(PointerConfig { angle_x: 180.0, angle_y: 180.0, ..FLAT }, (10, -4)), (-10, 4));
+        assert_eq!(
+            first(
+                PointerConfig {
+                    angle_x: 180.0,
+                    angle_y: 180.0,
+                    ..FLAT
+                },
+                (10, -4)
+            ),
+            (-10, 4)
+        );
     }
 
     #[test]
     fn each_angle_turns_only_its_own_axis() {
-        let x = || PointerConfig { angle_x: 30.0, ..FLAT };
+        let x = || PointerConfig {
+            angle_x: 30.0,
+            ..FLAT
+        };
         assert_eq!(first(x(), (100, 0)), (87, 50));
         assert_eq!(first(x(), (0, 100)), (0, 100));
-        let y = || PointerConfig { angle_y: -30.0, ..FLAT };
+        let y = || PointerConfig {
+            angle_y: -30.0,
+            ..FLAT
+        };
         assert_eq!(first(y(), (100, 0)), (100, 0));
         assert_eq!(first(y(), (0, 100)), (50, 87));
     }
 
     #[test]
     fn the_axis_factors_come_after_the_turn() {
-        let s = || PointerConfig { angle_x: 90.0, angle_y: 90.0, sens_x: 2.0, sens_y: 0.5, ..FLAT };
+        let s = || PointerConfig {
+            angle_x: 90.0,
+            angle_y: 90.0,
+            sens_x: 2.0,
+            sens_y: 0.5,
+            ..FLAT
+        };
         assert_eq!(first(s(), (10, 0)), (0, 5));
         assert_eq!(first(s(), (0, 10)), (-20, 0));
     }
@@ -153,7 +197,12 @@ mod tests {
 
     #[test]
     fn domain_weighs_the_turned_axes() {
-        let s = || PointerConfig { domain_y: 0.01, angle_x: 90.0, angle_y: 90.0, ..capped() };
+        let s = || PointerConfig {
+            domain_y: 0.01,
+            angle_x: 90.0,
+            angle_y: 90.0,
+            ..capped()
+        };
         // Turned onto x, which counts in full.
         assert_eq!(after_1ms(s(), (0, 10)), (-19, 0));
         // Turned onto y, which hardly counts: too slow to accelerate
@@ -162,11 +211,17 @@ mod tests {
 
     #[test]
     fn domain_weights_change_the_speed_but_not_the_motion() {
-        let slow_y = || PointerConfig { domain_y: 0.01, ..capped() };
+        let slow_y = || PointerConfig {
+            domain_y: 0.01,
+            ..capped()
+        };
         assert_eq!(after_1ms(slow_y(), (0, 10)), (0, 10));
         assert_eq!(after_1ms(slow_y(), (10, 0)), (19, 0));
         // Were domain_x to scale the motion, the first would be (0, 0); were it ignored, (19, 0).
-        let slow_x = || PointerConfig { domain_x: 0.01, ..capped() };
+        let slow_x = || PointerConfig {
+            domain_x: 0.01,
+            ..capped()
+        };
         assert_eq!(after_1ms(slow_x(), (10, 0)), (10, 0));
         assert_eq!(after_1ms(slow_x(), (0, 10)), (0, 19));
     }
@@ -174,19 +229,28 @@ mod tests {
     #[test]
     fn the_curve_reads_the_speed_of_the_turned_motion() {
         // (10, 10) becomes (7.07, 17.07), 18.48 long, and the multiplier is 1 + speed.
-        let s = PointerConfig { angle_x: 45.0, ..PointerConfig::linear(1.0, 1.0, 0.0, None) };
+        let s = PointerConfig {
+            angle_x: 45.0,
+            ..PointerConfig::linear(1.0, 1.0, 0.0, None)
+        };
         assert_eq!(after_1ms(s, (10, 10)), (138, 333));
     }
 
     #[test]
     fn sens_does_not_change_the_speed_the_curve_reads() {
-        let s = PointerConfig { sens_x: 3.0, ..PointerConfig::linear(2.0, 1.0, 0.0, None) };
+        let s = PointerConfig {
+            sens_x: 3.0,
+            ..PointerConfig::linear(2.0, 1.0, 0.0, None)
+        };
         assert_eq!(after_1ms(s, (3, 4)), (3 * 6 * 6, 4 * 6 * 2));
     }
 
     #[test]
     fn first_frame_uses_the_longest_interval() {
-        assert_eq!(Accelerator::default().frame(&gameball(), 123_456_789, 5, 0), (1, 0));
+        assert_eq!(
+            Accelerator::default().frame(&gameball(), 123_456_789, 5, 0),
+            (1, 0)
+        );
     }
 
     #[test]
@@ -234,7 +298,9 @@ mod tests {
 
     #[test]
     fn settings_that_would_make_the_carry_nan_are_rejected() {
-        let parse = |pointer: &str| DeviceConfig::from_table(&format!("[pointer]\n{pointer}").parse().unwrap());
+        let parse = |pointer: &str| {
+            DeviceConfig::from_table(&format!("[pointer]\n{pointer}").parse().unwrap())
+        };
         for src in [
             "mode='linear'\nsens=1\naccel=1e308\noffset=0",
             "mode='lut'\nsens=1\nstep=1\npoints=[0,1e308]",

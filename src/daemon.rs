@@ -3,8 +3,7 @@ use crate::config;
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AttributeSet, EventType, InputEvent, KeyCode, PropType, RelativeAxisCode,
-    SynchronizationCode,
+    AttributeSet, EventType, InputEvent, KeyCode, PropType, RelativeAxisCode, SynchronizationCode,
 };
 use std::ffi::CString;
 use std::io;
@@ -43,7 +42,8 @@ impl Core {
     ) -> io::Result<Vec<Vec<InputEvent>>> {
         let mut out: Vec<Vec<InputEvent>> = Vec::new();
         let is_report = |ev: &InputEvent| {
-            ev.event_type() == EventType::SYNCHRONIZATION && ev.code() == SynchronizationCode::SYN_REPORT.0
+            ev.event_type() == EventType::SYNCHRONIZATION
+                && ev.code() == SynchronizationCode::SYN_REPORT.0
         };
         let mut events = events.into_iter();
         while let Some(ev) = events.next() {
@@ -57,11 +57,21 @@ impl Core {
                 self.cut = !events.by_ref().last().is_some_and(|last| is_report(&last));
                 let now = key_state()?;
                 let changed = |k: &KeyCode| now.contains(*k) != self.clone_keys_down.contains(*k);
-                let keys = self.clone_keys_down.iter().chain(now.iter()).filter(changed);
-                out.push(keys.map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(k) as i32)).collect());
+                let keys = self
+                    .clone_keys_down
+                    .iter()
+                    .chain(now.iter())
+                    .filter(changed);
+                out.push(
+                    keys.map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(k) as i32))
+                        .collect(),
+                );
                 self.clone_keys_down = now;
             } else if is_report(&ev) {
-                let t_us = ev.timestamp().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
+                let t_us = ev
+                    .timestamp()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |d| d.as_micros() as u64);
                 out.push(self.end_frame(transform, t_us));
                 self.cut = false;
             }
@@ -79,7 +89,9 @@ impl Core {
         for ev in self.frame.drain(..) {
             if ev.event_type() == EventType::RELATIVE && ev.code() == RelativeAxisCode::REL_X.0 {
                 dx = dx.saturating_add(ev.value());
-            } else if ev.event_type() == EventType::RELATIVE && ev.code() == RelativeAxisCode::REL_Y.0 {
+            } else if ev.event_type() == EventType::RELATIVE
+                && ev.code() == RelativeAxisCode::REL_Y.0
+            {
                 dy = dy.saturating_add(ev.value());
             } else {
                 if ev.event_type() == EventType::KEY && ev.value() == 0 {
@@ -112,7 +124,9 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
 }
 
 fn clone_of(dev: &RawDevice, name: &str) -> io::Result<VirtualDevice> {
-    let mut b = VirtualDevice::builder()?.name(name).input_id(dev.input_id());
+    let mut b = VirtualDevice::builder()?
+        .name(name)
+        .input_id(dev.input_id());
     if let Some(k) = dev.supported_keys() {
         b = b.with_keys(k)?;
     }
@@ -152,7 +166,11 @@ fn watch(inotify: &OwnedFd) -> bool {
         unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), path.as_ptr(), mask) >= 0 }
     };
     add("/run", libc::IN_CREATE | libc::IN_MOVED_TO);
-    let changed = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO;
+    let changed = libc::IN_CLOSE_WRITE
+        | libc::IN_CREATE
+        | libc::IN_DELETE
+        | libc::IN_MOVED_FROM
+        | libc::IN_MOVED_TO;
     add(config::RUN_DIR, changed)
 }
 
@@ -216,7 +234,11 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
             eprintln!("{path} has a key down, waiting for its release before grabbing");
         }
         waiting = true;
-        let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let mut pollfd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         unsafe { libc::poll(&mut pollfd, 1, -1) };
         if let Err(e) = dev.fetch_events().map(|events| events.count())
             && e.kind() != io::ErrorKind::WouldBlock
@@ -224,14 +246,26 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
             return gone("read", e);
         }
     }
-    let mut clone = clone_of(&dev, &format!("agogica {name}")).map_err(|e| format!("uinput: {e}"))?;
-    eprintln!("grabbed {path}, serving as \"agogica {name}\" ({:?} settings)", current.source);
+    let mut clone =
+        clone_of(&dev, &format!("agogica {name}")).map_err(|e| format!("uinput: {e}"))?;
+    eprintln!(
+        "grabbed {path}, serving as \"agogica {name}\" ({:?} settings)",
+        current.source
+    );
 
     let mut core = Core::default();
     loop {
         let mut fds = [
-            libc::pollfd { fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: inotify.as_raw_fd(), events: libc::POLLIN, revents: 0 },
+            libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: inotify.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
         ];
         if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
             let e = errno();
@@ -245,7 +279,9 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
             watch(&inotify);
             match config::effective(name) {
                 Ok(next) => {
-                    if next.ignored != current.ignored && let Some(why) = &next.ignored {
+                    if next.ignored != current.ignored
+                        && let Some(why) = &next.ignored
+                    {
                         eprintln!("override ignored: {why}");
                     }
                     if (&next.settings, next.source) != (&current.settings, current.source) {
@@ -268,7 +304,9 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
                 Err(e) => return gone("key state", e),
             };
             for frame in frames {
-                clone.emit(&frame).map_err(|e| format!("uinput write: {e}"))?;
+                clone
+                    .emit(&frame)
+                    .map_err(|e| format!("uinput write: {e}"))?;
             }
         } else if fds[0].revents != 0 {
             return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
@@ -281,8 +319,14 @@ mod tests {
     use super::*;
     use crate::curve::PointerConfig;
 
-    const SYN: (EventType, u16) = (EventType::SYNCHRONIZATION, SynchronizationCode::SYN_REPORT.0);
-    const DROPPED: (EventType, u16) = (EventType::SYNCHRONIZATION, SynchronizationCode::SYN_DROPPED.0);
+    const SYN: (EventType, u16) = (
+        EventType::SYNCHRONIZATION,
+        SynchronizationCode::SYN_REPORT.0,
+    );
+    const DROPPED: (EventType, u16) = (
+        EventType::SYNCHRONIZATION,
+        SynchronizationCode::SYN_DROPPED.0,
+    );
     const LEFT: (EventType, u16) = (EventType::KEY, KeyCode::BTN_LEFT.0);
     const RIGHT: (EventType, u16) = (EventType::KEY, KeyCode::BTN_RIGHT.0);
     const X: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_X.0);
@@ -293,21 +337,39 @@ mod tests {
     /// Feeds one read to a core that doubles the motion, with `held` as the device's
     /// keys, and gives the frames it returns.
     fn feed(core: &mut Core, read: &[Event], held: &[KeyCode]) -> Vec<Vec<Event>> {
-        let double = PointerTransform::from(&PointerConfig { sens: 2.0, ..PointerConfig::FLAT });
+        let double = PointerTransform::from(&PointerConfig {
+            sens: 2.0,
+            ..PointerConfig::FLAT
+        });
         // With a time, as the kernel's events have.
-        let events = read.iter().map(|&((ty, code), value)| InputEvent::new_now(ty.0, code, value));
-        let frames = core.feed(&double, events, || Ok(held.iter().collect())).unwrap();
+        let events = read
+            .iter()
+            .map(|&((ty, code), value)| InputEvent::new_now(ty.0, code, value));
+        let frames = core
+            .feed(&double, events, || Ok(held.iter().collect()))
+            .unwrap();
         let plain = |ev: &InputEvent| {
-            assert_eq!(*ev, InputEvent::new(ev.event_type().0, ev.code(), ev.value()), "carries a time");
+            assert_eq!(
+                *ev,
+                InputEvent::new(ev.event_type().0, ev.code(), ev.value()),
+                "carries a time"
+            );
             ((ev.event_type(), ev.code()), ev.value())
         };
-        frames.iter().map(|frame| frame.iter().map(&plain).collect()).collect()
+        frames
+            .iter()
+            .map(|frame| frame.iter().map(&plain).collect())
+            .collect()
     }
 
     #[test]
     fn a_frame_passes_with_its_motion_curved_and_no_times() {
         let mut core = Core::default();
-        let frames = feed(&mut core, &[(X, 3), (LEFT, 1), (WHEEL, -1), (SYN, 0), (SYN, 0), (X, -1)], &[]);
+        let frames = feed(
+            &mut core,
+            &[(X, 3), (LEFT, 1), (WHEEL, -1), (SYN, 0), (SYN, 0), (X, -1)],
+            &[],
+        );
         assert_eq!(frames, [[(LEFT, 1), (WHEEL, -1), (X, 6)]]);
         // What a read ends in the middle of goes on in the next.
         assert_eq!(feed(&mut core, &[(X, -1), (SYN, 0)], &[]), [[(X, -4)]]);
@@ -317,22 +379,51 @@ mod tests {
     fn after_a_drop_the_clone_holds_the_keys_the_device_holds() {
         // Released while events were lost, and what was already read is older than that.
         let mut core = Core::default();
-        let read = [(LEFT, 1), (SYN, 0), (X, 1), (DROPPED, 0), (LEFT, 0), (SYN, 0), (LEFT, 1), (SYN, 0)];
+        let read = [
+            (LEFT, 1),
+            (SYN, 0),
+            (X, 1),
+            (DROPPED, 0),
+            (LEFT, 0),
+            (SYN, 0),
+            (LEFT, 1),
+            (SYN, 0),
+        ];
         assert_eq!(feed(&mut core, &read, &[]), [[(LEFT, 1)], [(LEFT, 0)]]);
         // The other way round, with a second key that did not change.
         let mut core = Core::default();
         feed(&mut core, &[(RIGHT, 1), (SYN, 0)], &[]);
         let read = [(DROPPED, 0), (LEFT, 1), (SYN, 0), (LEFT, 0), (SYN, 0)];
-        assert_eq!(feed(&mut core, &read, &[KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT]), [[(LEFT, 1)]]);
-        assert!(feed(&mut core, &[(DROPPED, 0)], &[KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT]).is_empty());
-        assert_eq!(feed(&mut core, &[(DROPPED, 0)], &[]), [[(LEFT, 0), (RIGHT, 0)]]);
+        assert_eq!(
+            feed(&mut core, &read, &[KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT]),
+            [[(LEFT, 1)]]
+        );
+        assert!(
+            feed(
+                &mut core,
+                &[(DROPPED, 0)],
+                &[KeyCode::BTN_LEFT, KeyCode::BTN_RIGHT]
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            feed(&mut core, &[(DROPPED, 0)], &[]),
+            [[(LEFT, 0), (RIGHT, 0)]]
+        );
     }
 
     #[test]
     fn after_a_drop_the_next_keys_count_and_the_cut_frame_does_not() {
         let mut core = Core::default();
         feed(&mut core, &[(DROPPED, 0)], &[]);
-        assert_eq!(feed(&mut core, &[(X, 5), (LEFT, 1), (SYN, 0), (X, 5), (SYN, 0)], &[]), [[(LEFT, 1)], [(X, 10)]]);
+        assert_eq!(
+            feed(
+                &mut core,
+                &[(X, 5), (LEFT, 1), (SYN, 0), (X, 5), (SYN, 0)],
+                &[]
+            ),
+            [[(LEFT, 1)], [(X, 10)]]
+        );
         assert_eq!(feed(&mut core, &[(DROPPED, 0)], &[]), [[(LEFT, 0)]]);
         // A read that ends with its frame leaves the next frame whole.
         assert!(feed(&mut core, &[(DROPPED, 0), (X, 9), (SYN, 0)], &[]).is_empty());
