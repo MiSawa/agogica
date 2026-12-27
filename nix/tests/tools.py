@@ -1,3 +1,4 @@
+# written without being run, 2026-12-27; remove this line once it has passed
 import json
 import os
 import select
@@ -36,8 +37,8 @@ def fake(fifo, name, vendor, product):
     os.write(uhid, create)
     buttons = 0
 
-    def report(dx, dy):
-        data = struct.pack("<Bbbb", buttons, dx, dy, 0)
+    def report(dx=0, dy=0, wheel=0):
+        data = struct.pack("<Bbbb", buttons, dx, dy, wheel)
         os.write(uhid, struct.pack("<IH", UHID_INPUT2, len(data)) + data)
 
     with open(os.open(fifo, os.O_RDWR)) as cmds:
@@ -52,62 +53,103 @@ def fake(fifo, name, vendor, product):
                     report(int(w[2]), int(w[3]))
             elif w[0] == "btn":
                 buttons = int(w[1])
-                report(0, 0)
+                report()
+            elif w[0] == "wheel":
+                report(wheel=int(w[1]))
             elif w[0] == "destroy":
                 os.write(uhid, struct.pack("<I", UHID_DESTROY))
                 return
 
 
-def find(name, timeout=10):
+def find(name, like=None, timeout=30):
+    """The one device of that name, and of the bus, vendor and product of `like`: a clone
+    keeps those of its device, and its name alone may be that of another clone."""
     import evdev
 
-    end = time.time() + timeout
-    while time.time() < end:
+    end = time.monotonic() + timeout
+    while True:
+        found = []
         for path in evdev.list_devices():
             d = evdev.InputDevice(path)
-            if d.name == name:
-                return d
-            d.close()
+            if d.name == name and (like is None or d.info[:3] == like.info[:3]):
+                found.append(d)
+            else:
+                d.close()
+        if len(found) == 1:
+            return found[0]
+        if time.monotonic() > end:
+            raise SystemExit(f"{len(found)} input devices named {name!r}, expected 1")
         time.sleep(0.1)
-    raise SystemExit(f"no input device named {name!r}")
 
 
-def collect(fifo, phys_name, out_name, seconds, commands):
+def collect(fifo, phys_name, out_name, commands):
+    """Sends the commands, and prints what a reader of each device saw of them."""
     from evdev import ecodes as e
 
-    devs = {"phys": find(phys_name), "out": find(out_name)}
-    result = {k: {"events": 0, "frames": [], "keys": [], "wheel": 0} for k in devs}
+    phys = find(phys_name)
+    devs = {"phys": phys, "out": find(out_name, phys)}
+    result = {k: {"frames": [], "keys": []} for k in devs}
     cur = {k: [0, 0] for k in devs}
+    # A wheel click that this run alone sends: once it comes out, all before it has.
+    mark = os.getpid() % 127 + 1
     with open(fifo, "w") as f:
         for c in commands:
+            # The curve reads a frame that closely follows another as fast.
             time.sleep(0.3)
             f.write(c + "\n")
             f.flush()
-    end = time.time() + seconds
-    while time.time() < end:
-        ready, _, _ = select.select(list(devs.values()), [], [], 0.1)
-        for d in ready:
-            k = "phys" if d is devs["phys"] else "out"
-            for ev in d.read():
-                if ev.type == e.EV_SYN:
-                    if ev.code == e.SYN_REPORT and (cur[k] != [0, 0]):
-                        result[k]["frames"].append(cur[k])
-                    cur[k] = [0, 0]
-                    continue
-                result[k]["events"] += 1
-                if ev.type == e.EV_REL and ev.code == e.REL_X:
-                    cur[k][0] += ev.value
-                elif ev.type == e.EV_REL and ev.code == e.REL_Y:
-                    cur[k][1] += ev.value
-                elif ev.type == e.EV_KEY:
-                    result[k]["keys"].append([ev.code, ev.value])
+        end = time.monotonic() + 60
+        sent = 0.0
+        done = False
+        while not done:
+            now = time.monotonic()
+            if now > end:
+                raise SystemExit(f"the mark did not come out of {out_name!r}")
+            if now - sent > 1:
+                # Again, since a daemon that fell behind may drop the first.
+                f.write(f"wheel {mark}\n")
+                f.flush()
+                sent = now
+            for d in select.select(list(devs.values()), [], [], 0.1)[0]:
+                k = "phys" if d is phys else "out"
+                for ev in d.read():
+                    if ev.type == e.EV_SYN:
+                        if ev.code == e.SYN_REPORT and cur[k] != [0, 0]:
+                            result[k]["frames"].append(cur[k])
+                        cur[k] = [0, 0]
+                    elif ev.type == e.EV_KEY:
+                        result[k]["keys"].append([ev.code, ev.value])
+                    elif ev.type == e.EV_REL and ev.code == e.REL_X:
+                        cur[k][0] += ev.value
+                    elif ev.type == e.EV_REL and ev.code == e.REL_Y:
+                        cur[k][1] += ev.value
+                    elif ev.type == e.EV_REL and ev.code == e.REL_WHEEL:
+                        done = done or (k == "out" and ev.value == mark)
     print(json.dumps(result))
+
+
+def watch(name, out, grab=""):
+    """Writes "ready" to the file `out`, then each key event of the device as "code value"."""
+    from evdev import ecodes as e
+
+    d = find(name)
+    if grab:
+        d.grab()
+    with open(out, "w") as f:
+        print("ready", file=f, flush=True)
+        for ev in d.read_loop():
+            if ev.type == e.EV_KEY:
+                print(ev.code, ev.value, file=f, flush=True)
 
 
 if __name__ == "__main__":
     cmd, args = sys.argv[1], sys.argv[2:]
     if cmd == "fake":
         fake(*args)
+    elif cmd == "collect":
+        collect(args[0], args[1], args[2], args[3:])
+    elif cmd == "watch":
+        watch(*args)
     elif cmd == "node":
         print(os.path.basename(find(args[0]).path))
     elif cmd == "keys":
@@ -117,5 +159,7 @@ if __name__ == "__main__":
         d = find(args[0])
         d.grab()
         d.ungrab()
-    else:
-        collect(args[0], args[1], args[2], float(args[3]), args[4:])
+    elif cmd == "plant":
+        # links to args[0] under the name args[1] followed by each of the next process ids
+        for pid in range(os.getpid(), os.getpid() + 500):
+            os.symlink(args[0], f"{args[1]}{pid}")
