@@ -187,6 +187,14 @@ mod tests {
 * pointer.cap       5.0  (configured: 10.0)
 "
         );
+        let lut = show("test", &resolved(LUT), None, true);
+        let words = |line: &str| line.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(
+            lut.lines()
+                .map(words)
+                .any(|l| l == "* pointer.step 1.0 (configured: none)"),
+            "{lut}"
+        );
         let plain = show("test", &resolved(CONFIGURED), None, false);
         assert!(plain.starts_with("test: no temporary changes\n  pointer.mode"));
         assert!(!plain.contains('*'), "{plain}");
