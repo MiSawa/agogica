@@ -243,6 +243,7 @@ testers.runNixOSTest {
         assert moved("move 100 100") == [[50, 100]], "a try that is refused must change nothing"
 
     with subtest("agogica show and list tell the temporary changes"):
+        # written without being run, 2026-12-27; remove this line once it has passed
         shown = machine.succeed("agogica show test")
         assert shown.startswith("test: 2 temporary changes"), shown
         assert [l.split() for l in shown.splitlines() if l.startswith("*")] == [
@@ -252,7 +253,7 @@ testers.runNixOSTest {
         assert machine.succeed("agogica show test --changed --format toml") == "[pointer]\nsens = 0.5\nsens_y = 2.0\n"
         nix = machine.succeed("agogica show test --changed --format nix")
         assert nix == 'services.agogica.devices."test" = {\n  pointer = {\n    sens = 0.5;\n    sens_y = 2.0;\n  };\n};\n', nix
-        assert "  scroll.step  " in shown and '  keys.BTN_RIGHT    "KEY_HOME"\n' in shown, shown
+        assert "  scroll.step  " in shown and '  keys.BTN_RIGHT        "KEY_HOME"\n' in shown, shown
         assert 'BTN_MIDDLE = { hold = "scroll_y"; tap = "BTN_MIDDLE"; tap_ms = 10000; };' in machine.succeed("agogica show test --format nix")
         machine.succeed("agogica show test --format toml > /tmp/shown.toml", "agogica check /tmp/shown.toml", "grep -x 'sens = 0.5' /tmp/shown.toml")
         assert machine.succeed("agogica list") == "default\ntest\tchanged\n"

@@ -118,13 +118,16 @@ let
         '';
         snap_angle = number ''
           Degrees from an axis, more than 0 and less than 45, and less than
-          `release_angle`: keep moving at less than this angle from the axis, and a snap
-          mode that scrolls on both axes will snap to that axis. Unset is 15.
+          `release_angle`: keep moving at less than this angle from an axis, and a snap
+          mode that was released goes back to one axis (its own, for `scroll_snap_x` and
+          `scroll_snap_y`). Unset is 15.
         '';
         release_angle = number ''
           Degrees from an axis, more than `snap_angle` and less than 90: keep moving at
           more than this angle from the axis that a snap mode is snapped to, and it will
-          release the other axis and scroll on both. Unset is 35.
+          release the other axis and scroll on both. At 45 or more, `scroll_snap` never
+          scrolls on both axes on a steady diagonal, since 45 degrees is not beyond the
+          angle from either axis. Unset is 35.
         '';
         idle_ms = whole 1 60000 ''
           Milliseconds without motion after which scrolling starts again as when the

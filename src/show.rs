@@ -59,7 +59,7 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
                     false => (' ', String::new()),
                 };
                 let value = text(now.get(key));
-                out.push_str(&format!("{mark} {key:<16}  {value}{configured}\n"));
+                out.push_str(&format!("{mark} {key:<20}  {value}{configured}\n"));
             }
             out
         }
@@ -188,30 +188,30 @@ BTN_TASK = { toggle = 'scroll' }
         assert_eq!(
             show("test", &resolved(CHANGED), None, false),
             "test: 2 temporary changes, which `agogica reset test` drops
-  pointer.mode      \"linear\"
-* pointer.sens      0.5  (configured: 0.12)
-  pointer.sens_x    1.0
-  pointer.sens_y    1.0
-  pointer.calib     1.0
-  pointer.calib_x   1.0
-  pointer.calib_y   1.0
-  pointer.angle_x   0.0
-  pointer.angle_y   0.0
-  pointer.accel     0.6
-  pointer.offset    1.6
-* pointer.cap       5.0  (configured: 10.0)
-  scroll.step       15.0
-  scroll.window     60.0
-  scroll.snap_angle  15.0
+  pointer.mode          \"linear\"
+* pointer.sens          0.5  (configured: 0.12)
+  pointer.sens_x        1.0
+  pointer.sens_y        1.0
+  pointer.calib         1.0
+  pointer.calib_x       1.0
+  pointer.calib_y       1.0
+  pointer.angle_x       0.0
+  pointer.angle_y       0.0
+  pointer.accel         0.6
+  pointer.offset        1.6
+* pointer.cap           5.0  (configured: 10.0)
+  scroll.step           15.0
+  scroll.window         60.0
+  scroll.snap_angle     15.0
   scroll.release_angle  35.0
-  scroll.idle_ms    300
+  scroll.idle_ms        300
 "
         );
         assert_eq!(
             show("test", &resolved(CHANGED), None, true),
             "test: 2 temporary changes, which `agogica reset test` drops
-* pointer.sens      0.5  (configured: 0.12)
-* pointer.cap       5.0  (configured: 10.0)
+* pointer.sens          0.5  (configured: 0.12)
+* pointer.cap           5.0  (configured: 10.0)
 "
         );
         let plain = show("test", &resolved(""), None, false);
@@ -230,19 +230,19 @@ BTN_TASK = { toggle = 'scroll' }
         assert_eq!(
             show("test", &r, None, false),
             "test: no temporary changes
-  pointer.sens      1.0
-  pointer.sens_x    1.0
-  pointer.sens_y    1.0
-  pointer.calib     1.0
-  pointer.calib_x   1.0
-  pointer.calib_y   1.0
-  pointer.angle_x   0.0
-  pointer.angle_y   0.0
-  scroll.step       15.0
-  scroll.window     60.0
-  scroll.snap_angle  15.0
+  pointer.sens          1.0
+  pointer.sens_x        1.0
+  pointer.sens_y        1.0
+  pointer.calib         1.0
+  pointer.calib_x       1.0
+  pointer.calib_y       1.0
+  pointer.angle_x       0.0
+  pointer.angle_y       0.0
+  scroll.step           15.0
+  scroll.window         60.0
+  scroll.snap_angle     15.0
   scroll.release_angle  35.0
-  scroll.idle_ms    300
+  scroll.idle_ms        300
 "
         );
         assert_eq!(show("test", &r, Some(Format::Toml), false), "");
@@ -255,9 +255,9 @@ BTN_TASK = { toggle = 'scroll' }
         assert_eq!(
             show("test", &r, None, true),
             "test: 3 temporary changes, which `agogica reset test` drops
-* pointer.mode      \"linear\"  (configured: none)
-* pointer.accel     1.0  (configured: none)
-* pointer.offset    0.0  (configured: none)
+* pointer.mode          \"linear\"  (configured: none)
+* pointer.accel         1.0  (configured: none)
+* pointer.offset        0.0  (configured: none)
 "
         );
     }
@@ -267,13 +267,13 @@ BTN_TASK = { toggle = 'scroll' }
         assert_eq!(
             show("test", &resolved(LUT), None, true),
             "test: 4 temporary changes, which `agogica reset test` drops
-* pointer.mode      \"lut\"  (configured: \"linear\")
-* pointer.sens_y    1.5  (configured: 1.0)
-* pointer.accel     none  (configured: 0.6)
-* pointer.offset    none  (configured: 1.6)
-* pointer.cap       none  (configured: 10.0)
-* pointer.step      1.0  (configured: none)
-* pointer.points    [0.0, 1.0, 3.0]  (configured: none)
+* pointer.mode          \"lut\"  (configured: \"linear\")
+* pointer.sens_y        1.5  (configured: 1.0)
+* pointer.accel         none  (configured: 0.6)
+* pointer.offset        none  (configured: 1.6)
+* pointer.cap           none  (configured: 10.0)
+* pointer.step          1.0  (configured: none)
+* pointer.points        [0.0, 1.0, 3.0]  (configured: none)
 "
         );
     }
@@ -284,7 +284,7 @@ BTN_TASK = { toggle = 'scroll' }
         assert_eq!(
             show("test", &r, None, true),
             "test: 1 temporary change, which `agogica reset test` drops
-* pointer.sens      0.12  (configured: 0.12)
+* pointer.sens          0.12  (configured: 0.12)
 "
         );
         assert_eq!(
@@ -372,28 +372,28 @@ BTN_TASK = { toggle = 'scroll' }
         assert_eq!(
             show("test", &r, None, false),
             "test: 1 temporary change, which `agogica reset test` drops
-  pointer.sens      1.0
-  pointer.sens_x    1.0
-  pointer.sens_y    1.0
-  pointer.calib     1.0
-  pointer.calib_x   1.0
-  pointer.calib_y   1.0
-  pointer.angle_x   0.0
-  pointer.angle_y   0.0
-* scroll.step       30.0  (configured: 15.0)
-  scroll.window     60.0
-  scroll.snap_angle  15.0
+  pointer.sens          1.0
+  pointer.sens_x        1.0
+  pointer.sens_y        1.0
+  pointer.calib         1.0
+  pointer.calib_x       1.0
+  pointer.calib_y       1.0
+  pointer.angle_x       0.0
+  pointer.angle_y       0.0
+* scroll.step           30.0  (configured: 15.0)
+  scroll.window         60.0
+  scroll.snap_angle     15.0
   scroll.release_angle  35.0
-  scroll.idle_ms    500
-  keys.BTN_EXTRA    { hold = \"scroll_y\", tap = \"BTN_MIDDLE\", tap_ms = 150 }
-  keys.BTN_SIDE     \"KEY_HOME\"
-  keys.BTN_TASK     { toggle = \"scroll\" }
+  scroll.idle_ms        500
+  keys.BTN_EXTRA        { hold = \"scroll_y\", tap = \"BTN_MIDDLE\", tap_ms = 150 }
+  keys.BTN_SIDE         \"KEY_HOME\"
+  keys.BTN_TASK         { toggle = \"scroll\" }
 "
         );
         assert_eq!(
             show("test", &r, None, true),
             "test: 1 temporary change, which `agogica reset test` drops
-* scroll.step       30.0  (configured: 15.0)
+* scroll.step           30.0  (configured: 15.0)
 "
         );
     }

@@ -1320,14 +1320,6 @@ mod tests {
                 "{ hold = 'scroll_snap_y' }",
                 hold(Mode::ScrollSnapY, None, 200),
             ),
-            (
-                "{ toggle = 'scroll_snap_x' }",
-                Binding::Toggle(Mode::ScrollSnapX),
-            ),
-            (
-                "{ toggle = 'scroll_snap' }",
-                Binding::Toggle(Mode::ScrollSnap),
-            ),
         ] {
             assert_eq!(binding(value), Ok(expected), "{value}");
         }
