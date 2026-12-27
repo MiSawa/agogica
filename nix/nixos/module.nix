@@ -83,12 +83,102 @@ let
     description = "How motion moves the cursor. Unset passes it through unchanged. `agogica show <name> --format nix` prints the settings in force to paste here.";
   };
 
+  whole =
+    low: high: description:
+    lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between low high);
+      default = null;
+      inherit description;
+    };
+
+  string =
+    example: description:
+    lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      inherit example description;
+    };
+
+  scrollOption = lib.mkOption {
+    default = { };
+    example = {
+      step = 20;
+    };
+    description = "How motion scrolls while a key of `keys` holds a scroll mode in force.";
+    type = lib.types.submodule {
+      options = {
+        step = number ''
+          The motion that makes one notch of a wheel, in counts after `pointer.calib`,
+          from 0.01 to 1000000. A larger step scrolls more slowly. Unset is 15.
+        '';
+        idle_ms = whole 1 60000 ''
+          Milliseconds without motion after which scrolling starts again as when the
+          mode was entered, without what was left of a notch. Unset is 300.
+        '';
+      };
+    };
+  };
+
+  keysOption = lib.mkOption {
+    default = { };
+    example = {
+      BTN_SIDE = "KEY_HOME";
+      BTN_EXTRA = {
+        hold = "scroll_y";
+        tap = "BTN_MIDDLE";
+      };
+      BTN_TASK.toggle = "scroll";
+    };
+    description = ''
+      What the keys and buttons of the device do, by their kernel names (`BTN_SIDE`,
+      `KEY_HOME`). A key that is not named here passes unchanged. The name of another
+      key sends that key in its place. A set tells how the key enters a mode, in which
+      the motion scrolls and the pointer stays: `scroll` on both axes, `scroll_x`
+      sideways only, `scroll_y` up and down only. These settings are read when the
+      device is grabbed, and `agogica try` does not change them. A name that is not
+      known, or a set without `hold` or `toggle`, fails the build.
+    '';
+    type = lib.types.attrsOf (
+      lib.types.either lib.types.str (
+        lib.types.submodule {
+          options = {
+            hold = string "scroll_y" ''
+              The mode that is in force while the key is held. The key itself sends
+              nothing. Not together with `toggle`.
+            '';
+            toggle = string "scroll" ''
+              The mode that each press of the key enters, or leaves when it is in force.
+              A key with `hold` takes over while it is held.
+            '';
+            tap = string "BTN_MIDDLE" ''
+              With `hold`: the key to press and release when the key is let go within
+              `tap_ms` and before the motion made one notch (`scroll.step`).
+            '';
+            tap_ms = whole 0 10000 ''
+              With `hold`: the milliseconds within which letting go counts for `tap`.
+              Unset is 200.
+            '';
+          };
+        }
+      )
+    );
+  };
+
+  # What a device has besides how it is matched.
+  settingsOptions = {
+    pointer = pointerOption;
+    scroll = scrollOption;
+    keys = keysOption;
+  };
+
   settingsFile =
     name: dev:
     let
-      generated = tomlFormat.generate "agogica-${name}.toml" {
-        pointer = lib.filterAttrs (_: v: v != null) dev.pointer;
+      # An option that is unset is null, at any depth, and TOML has no null.
+      settings = lib.filterAttrsRecursive (_: v: v != null) {
+        inherit (dev) pointer scroll keys;
       };
+      generated = tomlFormat.generate "agogica-${name}.toml" settings;
     in
     pkgs.runCommand "agogica-${name}.toml" { nativeBuildInputs = [ cfg.package ]; } ''
       agogica check ${generated}
@@ -194,7 +284,7 @@ in
       '';
     };
     default = lib.mkOption {
-      type = lib.types.nullOr (lib.types.submodule { options.pointer = pointerOption; });
+      type = lib.types.nullOr (lib.types.submodule { options = settingsOptions; });
       default = null;
       description = ''
         The settings for every relative pointer that no entry of `devices` matches, except
@@ -206,7 +296,7 @@ in
     };
     devices = lib.mkOption {
       default = { };
-      description = "Pointers to give a curve, by name. The virtual device is called \"agogica <name>\".";
+      description = "Pointers to give settings, by name. The virtual device is called \"agogica <name>\".";
       type = lib.types.attrsOf (
         lib.types.submodule {
           options = {
@@ -220,8 +310,8 @@ in
               example = "001b";
               description = "Product id, 4 hex digits (ATTRS{id/product}).";
             };
-            pointer = pointerOption;
-          };
+          }
+          // settingsOptions;
         }
       );
     };

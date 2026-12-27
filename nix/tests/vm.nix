@@ -28,6 +28,16 @@ testers.runNixOSTest {
             offset = 1.6;
             cap = 10.0;
           };
+          # The fake mouse has three buttons, and the left one is left as it is.
+          keys = {
+            BTN_RIGHT = "KEY_HOME";
+            BTN_MIDDLE = {
+              hold = "scroll_y";
+              tap = "BTN_MIDDLE";
+              # `collect` sends a release 0.3 s after the press.
+              tap_ms = 10000;
+            };
+          };
         };
         default.pointer.sens = 0.5;
       };
@@ -61,6 +71,9 @@ testers.runNixOSTest {
     # Which settings the daemon says are in force.
     BASE = "configured settings"
     TEMP = "temporary changes"
+    # Codes of linux/input-event-codes.h.
+    REL_WHEEL, REL_WHEEL_HI_RES = 8, 11
+    KEY_HOME, BTN_MIDDLE = 102, 274
 
 
     def su(user, cmd):
@@ -147,7 +160,28 @@ testers.runNixOSTest {
 
     with subtest("buttons pass through, and a second reader of the grabbed mouse sees nothing"):
         r = collect("move 100 0", "btn 1", "btn 0")
-        assert r == {"phys": {"frames": [], "keys": []}, "out": {"frames": [[12, 0]], "keys": [[272, 1], [272, 0]]}}, r
+        assert r["phys"] == {"frames": [], "keys": [], "wheel": []}, r
+        assert r["out"] == {"frames": [[12, 0]], "keys": [[272, 1], [272, 0]], "wheel": []}, r
+
+    # written without being run, 2026-12-27; remove this line once it has passed
+    with subtest("a button bound to a key comes out as that key"):
+        r = collect("btn 2", "btn 0")
+        assert r["out"] == {"frames": [], "keys": [[KEY_HOME, 1], [KEY_HOME, 0]], "wheel": []}, r
+
+    with subtest("a held button scrolls by the motion, and the pointer stays"):
+        # 30 counts are two notches. The release comes too far for a tap.
+        r = collect("btn 4", "move 0 30", "btn 0")
+        assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
+        assert moved("move 100 0") == [[12, 0]]
+
+    with subtest("a held button that is let go without motion taps"):
+        r = collect("btn 4", "btn 0")
+        assert r["out"] == {"frames": [], "keys": [[BTN_MIDDLE, 1], [BTN_MIDDLE, 0]], "wheel": []}, r
+
+    with subtest("each click of the mouse's wheel comes with its high-resolution event, once"):
+        # In either order: the kernel sends it for a HID wheel, and agogica adds it otherwise.
+        r = collect("wheel -3")
+        assert sorted(r["out"]["wheel"]) == [[REL_WHEEL, -3], [REL_WHEEL_HI_RES, -360]], r
 
     with subtest("the default curve leaves an absolute pointer alone"):
         tablet = node("QEMU QEMU USB Tablet")
@@ -186,7 +220,9 @@ testers.runNixOSTest {
         ], shown
         assert machine.succeed("agogica show test --changed --format toml") == "[pointer]\nsens = 0.5\nsens_y = 2.0\n"
         nix = machine.succeed("agogica show test --changed --format nix")
-        assert nix == 'services.agogica.devices."test".pointer = {\n  sens = 0.5;\n  sens_y = 2.0;\n};\n', nix
+        assert nix == 'services.agogica.devices."test" = {\n  pointer = {\n    sens = 0.5;\n    sens_y = 2.0;\n  };\n};\n', nix
+        assert "  scroll.step  " in shown and '  keys.BTN_RIGHT    "KEY_HOME"\n' in shown, shown
+        assert 'BTN_MIDDLE = { hold = "scroll_y"; tap = "BTN_MIDDLE"; tap_ms = 10000; };' in machine.succeed("agogica show test --format nix")
         machine.succeed("agogica show test --format toml > /tmp/shown.toml", "agogica check /tmp/shown.toml", "grep -x 'sens = 0.5' /tmp/shown.toml")
         assert machine.succeed("agogica list") == "default\ntest\tchanged\n"
 
@@ -209,6 +245,27 @@ testers.runNixOSTest {
             assert status != 0 and "nosuch: no such device" in out, (cmd, out)
         # The reader of the pipe has gone, which is no error and no panic.
         machine.succeed("bash -o pipefail -c 'agogica show test | true'")
+
+    # written without being run, 2026-12-27; remove this line once it has passed
+    with subtest("agogica try changes scroll.step, and a button that is held stays held over the reload"):
+        send("btn 4")
+        out = reloaded(su("alice", "agogica try test scroll.step=30"), TEMP)
+        assert out == "scroll.step  15.0 -> 30.0\n", out
+        r = collect("move 0 60", "btn 0")
+        assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
+        reloaded(su("alice", "agogica reset test scroll.step"), BASE)
+
+    with subtest("an override with keys is passed over as a whole, and agogica try refuses keys"):
+        since = cursor()
+        machine.succeed("printf '[pointer]\\nsens = 0.5\\n[keys]\\nBTN_LEFT = \"KEY_A\"\\n' > /run/agogica/test.toml")
+        logged(since, unit, "temporary changes ignored")
+        r = collect("move 100 0", "btn 1", "btn 0")
+        assert r["out"] == {"frames": [[12, 0]], "keys": [[272, 1], [272, 0]], "wheel": []}, r
+        machine.succeed("agogica show test | grep -x 'test: no temporary changes'")
+        machine.succeed(su("alice", "agogica reset test"))
+        status, out = machine.execute(su("alice", "agogica try test keys.BTN_LEFT=KEY_A") + " 2>&1")
+        assert status != 0 and "keys come from the configuration only" in out, (status, out)
+        machine.succeed("test ! -e /run/agogica/test.toml")
 
     with subtest("an invalid override falls back to the base, and agogica try starts from the base"):
         reloaded(su("alice", "agogica try test pointer.sens=0.5"), TEMP)
@@ -260,6 +317,7 @@ testers.runNixOSTest {
             ("agogica try test pointer.ac|", "agogica try test pointer.accel="),
             ("agogica try test pointer.sens=1 pointer.of|", "agogica try test pointer.sens=1 pointer.offset="),
             ("agogica reset test pointer.of|", "agogica reset test pointer.offset "),
+            ("agogica try test scroll.st|", "agogica try test scroll.step="),
             ("/tmp/other/agogica sh|", "/tmp/other/agogica show "),
         ]:
             got = machine.succeed(f"timeout 120 zsh -f ${./complete-line.zsh} '{typed}'").removesuffix("\n")

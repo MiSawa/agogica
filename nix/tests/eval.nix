@@ -1,4 +1,4 @@
-# What must evaluate: settings with and without pointer, and the options' documentation.
+# What must evaluate: settings with and without each part, and the options' documentation.
 # And what must not: the settings that the module's assertions refuse.
 {
   lib,
@@ -42,6 +42,15 @@ let
       lib.length messages == 1 && lib.hasInfix part (lib.head messages)
     ) "expected one refusal with \"${part}\", got: ${lib.concatStringsSep " | " messages}";
   pointer.sens = 0.5;
+  scroll.step = 20;
+  keys = {
+    BTN_SIDE = "KEY_HOME";
+    BTN_EXTRA = {
+      hold = "scroll_y";
+      tap = "BTN_MIDDLE";
+    };
+    BTN_TASK.toggle = "scroll";
+  };
   device = vendor: product: { inherit vendor product pointer; };
   docs = nixosOptionsDoc {
     options = { inherit ((nixos ../nixos/module.nix).options.services) agogica; };
@@ -59,6 +68,15 @@ assert lib.assertMsg (evaluates "default" {
 assert lib.assertMsg (evaluates "default" {
   default = { };
 }) "a default without pointer does not evaluate";
+# written without being run, 2026-12-27; remove this line once it has passed
+assert lib.assertMsg (evaluates "x" {
+  devices.x = device "0001" "0002" // {
+    inherit scroll keys;
+  };
+}) "a device with scroll and keys does not evaluate";
+assert lib.assertMsg (evaluates "default" {
+  default = { inherit scroll keys; };
+}) "a default with scroll and keys does not evaluate";
 assert lib.assertMsg (
   refusals {
     devices = {

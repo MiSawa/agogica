@@ -82,14 +82,17 @@ def find(name, like=None, timeout=30):
 
 
 def collect(fifo, phys_name, out_name, commands):
-    """Sends the commands, and prints what a reader of each device saw of them."""
+    """Sends the commands, and prints what a reader of each device saw of them: the
+    frames that move the pointer, the key events, and the wheel events as [code, value]."""
     from evdev import ecodes as e
 
     phys = find(phys_name)
     devs = {"phys": phys, "out": find(out_name, phys)}
-    result = {k: {"frames": [], "keys": []} for k in devs}
+    result = {k: {"frames": [], "keys": [], "wheel": []} for k in devs}
+    wheels = {e.REL_WHEEL: 1, e.REL_HWHEEL: 1, e.REL_WHEEL_HI_RES: 120, e.REL_HWHEEL_HI_RES: 120}
     cur = {k: [0, 0] for k in devs}
-    # A wheel click that this run alone sends: once it comes out, all before it has.
+    # A wheel click that this run alone sends: once it comes out, all before it has. It
+    # turns upwards, so the commands must turn or scroll downwards, or sideways.
     mark = os.getpid() % 127 + 1
     with open(fifo, "w") as f:
         for c in commands:
@@ -122,8 +125,12 @@ def collect(fifo, phys_name, out_name, commands):
                         cur[k][0] += ev.value
                     elif ev.type == e.EV_REL and ev.code == e.REL_Y:
                         cur[k][1] += ev.value
-                    elif ev.type == e.EV_REL and ev.code == e.REL_WHEEL:
-                        done = done or (k == "out" and ev.value == mark)
+                    elif ev.type == e.EV_REL and ev.code in wheels:
+                        vertical = ev.code in (e.REL_WHEEL, e.REL_WHEEL_HI_RES)
+                        if vertical and ev.value == mark * wheels[ev.code]:
+                            done = done or (k == "out" and ev.code == e.REL_WHEEL)
+                        else:
+                            result[k]["wheel"].append([ev.code, ev.value])
     print(json.dumps(result))
 
 
