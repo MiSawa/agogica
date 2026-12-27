@@ -1,4 +1,3 @@
-# written without being run, 2026-12-27; remove this line once it has passed
 # What must fail at evaluation. Settings without pointer, which would otherwise fail later,
 # in `agogica check` at build; that must not keep the options from being documented. And
 # the settings that the module's assertions refuse.

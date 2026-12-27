@@ -1,4 +1,3 @@
-# written without being run, 2026-12-27; remove this line once it has passed
 {
   testers,
   python3,

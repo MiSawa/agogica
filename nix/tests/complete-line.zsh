@@ -1,4 +1,3 @@
-# written without being run, 2026-12-27; remove this line once it has passed
 # Types $1 into an interactive zsh, presses Tab where the | is, and prints the line.
 zmodload zsh/zpty
 out=$(mktemp)
