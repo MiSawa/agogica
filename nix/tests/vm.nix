@@ -255,8 +255,7 @@ testers.runNixOSTest {
     with subtest("after a full buffer, the clone's buttons are the mouse's"):
         pid = main_pid()
         # The reports before the first change of the button, and between the two changes.
-        # Which of these lose which change depends on how the daemon reads: 0.1.0 left the
-        # button wrong in each.
+        # Which of these lose which change depends on how the daemon reads.
         for before, between in [(43, 12), (43, 20), (50, 12)]:
             for first, second in [(0, 1), (1, 0)]:
                 send(f"btn {second}")

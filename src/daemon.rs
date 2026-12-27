@@ -22,8 +22,7 @@ struct Core {
     frame: Vec<InputEvent>,
     /// After a drop: what is left of the frame that was cut is not whole.
     cut: bool,
-    /// The keys the clone holds down.
-    down: AttributeSet<KeyCode>,
+    clone_keys_down: AttributeSet<KeyCode>,
 }
 
 impl Core {
@@ -57,10 +56,10 @@ impl Core {
                 self.acc.reset_timing();
                 self.cut = !events.by_ref().last().is_some_and(|last| is_report(&last));
                 let now = key_state()?;
-                let changed = |k: &KeyCode| now.contains(*k) != self.down.contains(*k);
-                let keys: Vec<KeyCode> = self.down.iter().chain(now.iter()).filter(changed).collect();
-                out.push(keys.iter().map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(*k) as i32)).collect());
-                self.down = now;
+                let changed = |k: &KeyCode| now.contains(*k) != self.clone_keys_down.contains(*k);
+                let keys = self.clone_keys_down.iter().chain(now.iter()).filter(changed);
+                out.push(keys.map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(k) as i32)).collect());
+                self.clone_keys_down = now;
             } else if is_report(&ev) {
                 let t_us = ev.timestamp().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
                 out.push(self.end_frame(transform, t_us));
@@ -84,9 +83,9 @@ impl Core {
                 dy = dy.saturating_add(ev.value());
             } else {
                 if ev.event_type() == EventType::KEY && ev.value() == 0 {
-                    self.down.remove(KeyCode(ev.code()));
+                    self.clone_keys_down.remove(KeyCode(ev.code()));
                 } else if ev.event_type() == EventType::KEY {
-                    self.down.insert(KeyCode(ev.code()));
+                    self.clone_keys_down.insert(KeyCode(ev.code()));
                 }
                 out.push(InputEvent::new(ev.event_type().0, ev.code(), ev.value()));
             }
@@ -246,7 +245,7 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
             watch(&inotify);
             match config::effective(name) {
                 Ok(next) => {
-                    if let Some(why) = next.ignored.as_ref().filter(|_| next.ignored != current.ignored) {
+                    if next.ignored != current.ignored && let Some(why) = &next.ignored {
                         eprintln!("override ignored: {why}");
                     }
                     if (&next.settings, next.source) != (&current.settings, current.source) {

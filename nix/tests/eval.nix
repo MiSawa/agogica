@@ -30,13 +30,11 @@ let
   evaluates =
     name: settings:
     (builtins.tryEval (system settings).environment.etc."agogica/${name}.toml".source.drvPath).success;
-  # The messages of the module's assertions that fail.
   refusals =
     settings:
     lib.filter (lib.hasPrefix "services.agogica") (
       map (a: a.message) (lib.filter (a: !a.assertion) (system settings).assertions)
     );
-  # Refused once, with a message that has `part`.
   refused =
     part: settings:
     let
