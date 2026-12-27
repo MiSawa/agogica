@@ -39,7 +39,10 @@ testers.runNixOSTest {
             };
           };
         };
-        default.pointer.sens = 0.5;
+        default = {
+          pointer.sens = 0.5;
+          keys.BTN_MIDDLE.hold = "scroll_snap_y";
+        };
       };
       specialisation = {
         sens.configuration.services.agogica.devices.test.pointer.sens = lib.mkForce 0.3;
@@ -214,6 +217,14 @@ testers.runNixOSTest {
         other = served(since, "default", OTHER)
         r = collect("move 100 0", fifo=f"{FIFO}.2", phys=OTHER, virt="agogica default")
         assert r["out"]["frames"] == [[50, 0]] and r["phys"]["frames"] == [], r
+
+    with subtest("a held button of a snap mode scrolls on its axis only while the motion is mostly along it"):
+        # written without being run, 2026-12-27; remove this line once it has passed
+        # 30 counts down are two notches, and the 3 sideways would be 24 units.
+        r = collect("btn 4", "move 3 30", "btn 0", fifo=f"{FIFO}.2", phys=OTHER, virt="agogica default")
+        assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
+
+    with subtest("without an instance, a reader of the mouse sees its frames"):
         # The control for the reader of a grabbed mouse: without an instance, it sees the frame.
         machine.succeed(f"systemctl stop {other}")
         r = collect("move 5 5", fifo=f"{FIFO}.2", phys=OTHER, virt=OTHER)

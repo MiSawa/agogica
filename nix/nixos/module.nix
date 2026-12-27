@@ -111,6 +111,21 @@ let
           The motion that makes one notch of a wheel, in counts after `pointer.calib`,
           from 0.01 to 1000000. A larger step scrolls more slowly. Unset is 15.
         '';
+        window = number ''
+          The distance over which a snap mode reads the direction of the motion, in
+          counts after `pointer.calib`, from 1 to 1000000: motion further back than this
+          counts for little. A larger window is slower to snap and to release. Unset is 60.
+        '';
+        snap_angle = number ''
+          Degrees from an axis, more than 0 and less than 45, and less than
+          `release_angle`: keep moving at less than this angle from the axis, and a snap
+          mode that scrolls on both axes will snap to that axis. Unset is 15.
+        '';
+        release_angle = number ''
+          Degrees from an axis, more than `snap_angle` and less than 90: keep moving at
+          more than this angle from the axis that a snap mode is snapped to, and it will
+          release the other axis and scroll on both. Unset is 35.
+        '';
         idle_ms = whole 1 60000 ''
           Milliseconds without motion after which scrolling starts again as when the
           mode was entered, without what was left of a notch. Unset is 300.
@@ -134,7 +149,11 @@ let
       `KEY_HOME`). A key that is not named here passes unchanged. The name of another
       key sends that key in its place. An attribute set says how the key enters a mode,
       in which the motion scrolls and the pointer stays: `scroll` on both axes,
-      `scroll_x` sideways only, `scroll_y` up and down only. In the set, `hold` names
+      `scroll_x` sideways only, `scroll_y` up and down only. The snap modes scroll on
+      one axis while the motion keeps along it, and on both while it is at an angle
+      (`scroll.snap_angle`, `scroll.release_angle`): `scroll_snap_x` and
+      `scroll_snap_y` start on their axis and come back to it, and `scroll_snap`
+      takes the axis that the motion is along. In the set, `hold` names
       the mode that is in force while the key is held, and `toggle` the mode that each
       press enters, or leaves when it is in force; a set has one of the two. With
       `hold`, `tap` names a key to press and release when the key is let go within
