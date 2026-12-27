@@ -77,7 +77,7 @@ let
       # Left out, a submodule option would take its empty value, which has no curve.
       default = throw "services.agogica.${option}.pointer: not set";
       defaultText = lib.literalMD "none, must be set";
-      description = "How motion moves the cursor. See `agogica show <name>` for a value to paste here.";
+      description = "How motion moves the cursor. `agogica show <name> --format nix` prints the settings in force to paste here.";
     };
 
   settingsFile =
@@ -122,7 +122,7 @@ let
     # do not count them, or the instance would stay failed after five.
     startLimitIntervalSec = 0;
     serviceConfig = {
-      ExecStart = "${lib.getExe cfg.package} run ${name} /dev/input/%i";
+      ExecStart = "${lib.getExe cfg.package} daemon ${name} /dev/input/%i";
       Restart = "on-failure";
       # From a second up to ten, so that a start that keeps failing is not tried every second.
       RestartSec = 1;

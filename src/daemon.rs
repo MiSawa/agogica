@@ -189,7 +189,7 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
     if !watch(&inotify) {
         eprintln!("cannot watch {} yet: {}", config::RUN_DIR, errno());
     }
-    let mut current = config::effective(name)?;
+    let mut current = config::resolve(name)?;
     if let Some(why) = &current.ignored {
         eprintln!("override ignored: {why}");
     }
@@ -250,7 +250,7 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
         clone_of(&dev, &format!("agogica {name}")).map_err(|e| format!("uinput: {e}"))?;
     eprintln!(
         "grabbed {path}, serving as \"agogica {name}\" ({:?} settings)",
-        current.source
+        current.source()
     );
 
     let mut core = Core::default();
@@ -277,15 +277,15 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
         if fds[1].revents != 0 {
             drain(&inotify);
             watch(&inotify);
-            match config::effective(name) {
+            match config::resolve(name) {
                 Ok(next) => {
                     if next.ignored != current.ignored
                         && let Some(why) = &next.ignored
                     {
                         eprintln!("override ignored: {why}");
                     }
-                    if (&next.settings, next.source) != (&current.settings, current.source) {
-                        eprintln!("settings reloaded ({:?})", next.source);
+                    if (&next.settings, next.source()) != (&current.settings, current.source()) {
+                        eprintln!("settings reloaded ({:?})", next.source());
                     }
                     transform = PointerTransform::from(&next.settings.pointer);
                     current = next;

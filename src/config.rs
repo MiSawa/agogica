@@ -15,6 +15,13 @@ const MAX_ANGLE_DIFFERENCE: f64 = 45.0;
 /// With numbers up to this and steps down to that, no frame overflows an f64.
 const MAX_NUMBER: f64 = 1e6;
 const MIN_STEP: f64 = 1e-6;
+/// Every key of `[pointer]`, in the order they are shown.
+pub const KEYS: [&str; 13] = [
+    "mode", "sens", "sens_x", "sens_y", "domain_x", "domain_y", "angle_x", "angle_y", "accel",
+    "offset", "cap", "step", "points",
+];
+/// Those that belong to one mode.
+const CURVE_KEYS: [&str; 5] = ["accel", "offset", "cap", "step", "points"];
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Source {
@@ -173,26 +180,39 @@ impl PointerConfig {
         })
     }
 
-    /// Every key but those of the curve, which a new mode replaces.
-    fn table_without_curve(&self) -> Table {
-        let mut t = Table::from_iter([("sens".to_string(), Value::Float(self.sens))]);
-        for (key, x, default) in [
-            ("sens_x", self.sens_x, 1.0),
-            ("sens_y", self.sens_y, 1.0),
-            ("domain_x", self.domain_x, 1.0),
-            ("domain_y", self.domain_y, 1.0),
-            ("angle_x", self.angle_x, 0.0),
-            ("angle_y", self.angle_y, 0.0),
+    /// As a settings file has them: the axis factors and angles only where they are not
+    /// the default.
+    pub fn to_table(&self) -> Table {
+        let mut t = self.full_table();
+        for (key, default) in [
+            ("sens_x", 1.0),
+            ("sens_y", 1.0),
+            ("domain_x", 1.0),
+            ("domain_y", 1.0),
+            ("angle_x", 0.0),
+            ("angle_y", 0.0),
         ] {
-            if x != default {
-                t.insert(key.into(), x.into());
+            if t[key].as_float() == Some(default) {
+                t.remove(key);
             }
         }
         t
     }
 
-    pub fn to_table(&self) -> Table {
-        let mut t = self.table_without_curve();
+    /// Every key that has a value.
+    pub fn full_table(&self) -> Table {
+        let mut t = Table::new();
+        for (key, x) in [
+            ("sens", self.sens),
+            ("sens_x", self.sens_x),
+            ("sens_y", self.sens_y),
+            ("domain_x", self.domain_x),
+            ("domain_y", self.domain_y),
+            ("angle_x", self.angle_x),
+            ("angle_y", self.angle_y),
+        ] {
+            t.insert(key.into(), x.into());
+        }
         let mut put = |key: &str, v: Value| t.insert(key.into(), v);
         match &self.curve {
             Curve::Linear { accel, offset, cap } => {
@@ -236,16 +256,18 @@ impl DeviceConfig {
         };
         Ok(DeviceConfig { pointer })
     }
-
-    pub fn to_table(&self) -> Table {
-        Table::from_iter([("pointer".to_string(), Value::Table(self.pointer.to_table()))])
-    }
 }
 
-/// Reads a settings file without trusting what is at the path: a FIFO would block for
-/// ever, and a device such as /dev/zero never ends. `follow` is for the files that are
-/// links by design (NixOS links /etc into the store), and not for those others can place.
-fn read(path: &Path, follow: bool) -> io::Result<DeviceConfig> {
+/// The text of a file with this `[pointer]`.
+pub fn file_text(pointer: Table) -> String {
+    let file = Table::from_iter([("pointer".to_string(), Value::Table(pointer))]);
+    toml::to_string(&file).expect("numbers, strings and arrays of numbers")
+}
+
+/// Reads a TOML file without trusting what is at the path: a FIFO would block for ever,
+/// and a device such as /dev/zero never ends. `follow` is for the files that are links by
+/// design (NixOS links /etc into the store), and not for those others can place.
+fn read(path: &Path, follow: bool) -> io::Result<Table> {
     let flags = libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW };
     let file = fs::OpenOptions::new()
         .read(true)
@@ -261,108 +283,166 @@ fn read(path: &Path, follow: bool) -> io::Result<DeviceConfig> {
             "larger than {MAX_FILE_LEN} bytes"
         )));
     }
-    let table = text.parse::<Table>().map_err(io::Error::other)?;
-    DeviceConfig::from_table(&table).map_err(io::Error::other)
+    text.parse().map_err(io::Error::other)
 }
 
 pub fn read_settings(path: &Path) -> Result<DeviceConfig, String> {
-    read(path, true).map_err(|e| format!("{}: {e}", path.display()))
+    read(path, true)
+        .map_err(|e| e.to_string())
+        .and_then(|table| DeviceConfig::from_table(&table))
+        .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// The settings in force, the same for the daemon and for every command.
 #[derive(Debug, Clone, PartialEq)]
-pub struct Effective {
+pub struct Resolved {
+    /// As configured.
+    pub base: DeviceConfig,
+    /// The base with the temporary changes laid over it.
     pub settings: DeviceConfig,
-    pub source: Source,
+    /// The override's keys of `[pointer]`: none when it is passed over.
+    pub changes: Table,
     /// Why the override was passed over, when there is one and it cannot be used.
     pub ignored: Option<String>,
 }
 
-/// The override if it is valid, and the base otherwise.
-pub fn effective(name: &str) -> Result<Effective, String> {
-    let path = override_path(name);
-    let ignored = match read(&path, false) {
-        Ok(settings) => {
-            return Ok(Effective {
-                settings,
-                source: Source::Override,
-                ignored: None,
-            });
+impl Resolved {
+    pub fn source(&self) -> Source {
+        if self.settings == self.base {
+            Source::Base
+        } else {
+            Source::Override
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => Some(format!("{}: {e}", path.display())),
+    }
+}
+
+/// Lays `over` on `under`. When it names another mode than `mode`, the one in force, the
+/// keys of that mode's curve go first.
+fn lay(under: &mut Table, mode: &Value, over: Table) {
+    if over.get("mode").is_some_and(|m| m != mode) {
+        under.retain(|key, _| !CURVE_KEYS.contains(&key));
+    }
+    under.extend(over);
+}
+
+fn overlay(base: &PointerConfig, changes: &Table) -> Result<PointerConfig, String> {
+    let mut table = base.to_table();
+    let mode = table["mode"].clone();
+    lay(&mut table, &mode, changes.clone());
+    PointerConfig::from_table(&table).map_err(|e| format!("pointer.{e}"))
+}
+
+/// `file` is the override, `None` when there is none. One that cannot be read, or that
+/// does not give valid settings over this base, is passed over as a whole, so that the
+/// settings in force are either the configured ones or what a `try` accepted.
+fn resolved(base: DeviceConfig, file: Result<Option<Table>, String>) -> Resolved {
+    let loaded = file.and_then(|file| {
+        let changes = match file {
+            None => Table::new(),
+            Some(mut file) => match file.remove("pointer") {
+                Some(Value::Table(pointer)) if file.is_empty() => pointer,
+                _ => return Err("expected a [pointer] table and nothing else".into()),
+            },
+        };
+        Ok((overlay(&base.pointer, &changes)?, changes))
+    });
+    let (pointer, changes, ignored) = match loaded {
+        Ok((pointer, changes)) => (pointer, changes, None),
+        Err(why) => (base.pointer.clone(), Table::new(), Some(why)),
     };
-    let settings = read_settings(&base_path(name))?;
-    Ok(Effective {
-        settings,
-        source: Source::Base,
+    Resolved {
+        base,
+        settings: DeviceConfig { pointer },
+        changes,
         ignored,
+    }
+}
+
+pub fn resolve(name: &str) -> Result<Resolved, String> {
+    let base = read_settings(&base_path(name))?;
+    let path = override_path(name);
+    let file = match read(&path, false) {
+        Ok(table) => Ok(Some(table)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    };
+    let mut resolved = resolved(base, file);
+    resolved.ignored = resolved
+        .ignored
+        .map(|why| format!("{}: {why}", path.display()));
+    Ok(resolved)
+}
+
+fn pointer_key(text: &str) -> Result<&str, String> {
+    text.strip_prefix("pointer.")
+        .filter(|key| !key.is_empty())
+        .ok_or_else(|| format!("{text}: expected pointer.<key>"))
+}
+
+/// The value of a `try` argument: one TOML value, or a bare word as a string (`mode=lut`).
+fn value(text: &str) -> Result<Value, String> {
+    match format!("v = {text}").parse::<Table>() {
+        Ok(mut t) if t.len() == 1 => Ok(t.remove("v").unwrap()),
+        Ok(_) => Err("expected one value".into()),
+        Err(_) => Ok(Value::String(text.to_string())),
+    }
+}
+
+/// `r` with other changes, when they give valid settings.
+fn edited(r: &Resolved, mut changes: Table) -> Result<Resolved, String> {
+    let pointer = overlay(&r.base.pointer, &changes)?;
+    // A key that says what the base says is no change, and would not follow the base.
+    let (base, now) = (r.base.pointer.full_table(), pointer.full_table());
+    changes.retain(|key, _| base.get(key) != now.get(key));
+    Ok(Resolved {
+        base: r.base.clone(),
+        settings: DeviceConfig { pointer },
+        changes,
+        ignored: None,
     })
 }
 
-/// The value of a `try` argument: one TOML value, a bare word as a string (`mode=lut`),
-/// or nothing, which removes the key.
-fn value(text: &str) -> Result<Option<Value>, String> {
-    if text.is_empty() {
-        return Ok(None);
-    }
-    match format!("v = {text}").parse::<Table>() {
-        Ok(mut t) if t.len() == 1 => Ok(t.remove("v")),
-        Ok(_) => Err("expected one value".into()),
-        Err(_) => Ok(Some(Value::String(text.to_string()))),
-    }
-}
-
-pub fn merge(current: &DeviceConfig, args: &[String]) -> Result<DeviceConfig, String> {
-    let mut changes: Vec<(&str, Option<Value>)> = Vec::new();
+/// `try`: the given `pointer.key=value` laid over the changes there are.
+pub fn assign(r: &Resolved, args: &[String]) -> Result<Resolved, String> {
+    let mut given = Table::new();
     for a in args {
         let (k, v) = a
             .split_once('=')
             .ok_or_else(|| format!("{a:?}: expected pointer.key=value"))?;
-        let key = k
-            .trim()
-            .strip_prefix("pointer.")
-            .filter(|key| !key.is_empty())
-            .ok_or_else(|| format!("{k}: unknown key (expected pointer.<key>)"))?;
-        if changes.iter().any(|(given, _)| *given == key) {
+        let key = pointer_key(k.trim())?;
+        let v = value(v.trim()).map_err(|e| format!("pointer.{key}: {e}"))?;
+        if given.insert(key.to_string(), v).is_some() {
             return Err(format!("pointer.{key}: given twice"));
         }
-        changes.push((
-            key,
-            value(v.trim()).map_err(|e| format!("pointer.{key}: {e}"))?,
-        ));
     }
-    let new_mode = changes
-        .iter()
-        .find(|(key, _)| *key == "mode")
-        .and_then(|(_, v)| v.as_ref()?.as_str());
-    let mut table = match (new_mode, &current.pointer.curve) {
-        (None, _) | (Some("linear"), Curve::Linear { .. }) | (Some("lut"), Curve::Lut { .. }) => {
-            current.pointer.to_table()
-        }
-        _ => current.pointer.table_without_curve(),
-    };
-    for (key, v) in changes {
-        match v {
-            Some(v) => table.insert(key.to_string(), v),
-            None => Some(
-                table
-                    .remove(key)
-                    .ok_or_else(|| format!("pointer.{key}: not set"))?,
-            ),
-        };
-    }
-    let pointer = PointerConfig::from_table(&table).map_err(|e| format!("pointer.{e}"))?;
-    Ok(DeviceConfig { pointer })
+    let mut changes = r.changes.clone();
+    lay(&mut changes, &r.settings.pointer.to_table()["mode"], given);
+    edited(r, changes)
 }
 
-pub fn write_override(name: &str, s: &DeviceConfig) -> Result<(), String> {
+/// `reset` with keys: those keys back to what is configured.
+pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
+    let mut changes = r.changes.clone();
+    for k in keys {
+        let key = pointer_key(k)?;
+        changes
+            .remove(key)
+            .ok_or_else(|| format!("pointer.{key}: has no temporary change"))?;
+    }
+    edited(r, changes).map_err(|e| format!("the changes that are left need those keys: {e}"))
+}
+
+/// Writes the override, or removes it when no change is left.
+pub fn write_override(name: &str, changes: &Table) -> Result<(), String> {
+    if changes.is_empty() {
+        return remove_override(name);
+    }
     let path = override_path(name);
     // Others can write to the directory: the name is one they cannot guess, and
     // create_new takes neither a file nor a link that is already there.
     let random = RandomState::new().build_hasher().finish();
     let tmp = path.with_file_name(format!(".{name}.{random:016x}.tmp"));
-    let text = toml::to_string(&s.to_table()).map_err(|e| e.to_string())?;
+    let text = file_text(changes.clone());
     let result = (|| -> io::Result<()> {
         let mut f = fs::OpenOptions::new()
             .write(true)
@@ -389,64 +469,15 @@ pub fn remove_override(name: &str) -> Result<(), String> {
     }
 }
 
-pub fn option_path(name: &str) -> String {
-    match name {
-        "default" => "services.agogica.default".into(),
-        _ => format!("services.agogica.devices.{name:?}"),
-    }
-}
+/// A key with its value in two settings, `None` where it has none.
+pub type Pair = (&'static str, Option<Value>, Option<Value>);
 
-pub fn to_nix(s: &PointerConfig) -> String {
-    fn val(v: &Value) -> String {
-        match v {
-            Value::String(s) => format!("{s:?}"),
-            // Nix has no float without a point, such as the 5e-5 that {:?} writes.
-            Value::Float(f) if f.abs() < 1e-4 && *f != 0.0 => format!("{f}"),
-            Value::Float(f) => format!("{f:?}"),
-            Value::Array(a) => format!("[ {} ]", a.iter().map(val).collect::<Vec<_>>().join(" ")),
-            other => other.to_string(),
-        }
-    }
-    let t = s.to_table();
-    let mut out = String::from("{\n");
-    for (k, v) in &t {
-        out.push_str(&format!("  {k} = {};\n", val(v)));
-    }
-    out.push('}');
-    out
-}
-
-pub fn describe(s: &PointerConfig) -> String {
-    let mut out = String::from("  input speed   output speed   multiplier\n");
-    for v in [
-        0.05, 0.1, 0.5, 1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0,
-    ] {
-        out.push_str(&format!(
-            "{v:>9} {:>14.3} {:>12.3}\n",
-            s.sens * s.curve.output_speed(v),
-            s.sens * s.curve.multiplier(v)
-        ));
-    }
-    out.push_str("  (speeds in counts/ms)\n");
-    if (s.domain_x, s.domain_y) != (1.0, 1.0) {
-        out.push_str(&format!(
-            "  input speed weighs x by {} and y by {}\n",
-            s.domain_x, s.domain_y
-        ));
-    }
-    if (s.sens_x, s.sens_y) != (1.0, 1.0) {
-        out.push_str(&format!(
-            "  output multiplied by {} on x and {} on y\n",
-            s.sens_x, s.sens_y
-        ));
-    }
-    if (s.angle_x, s.angle_y) != (0.0, 0.0) {
-        out.push_str(&format!(
-            "  x axis turned {} and y axis {} degrees clockwise\n",
-            s.angle_x, s.angle_y
-        ));
-    }
-    out
+/// The keys that either table has, in the order of `KEYS`.
+pub fn pairs(old: &Table, new: &Table) -> Vec<Pair> {
+    KEYS.iter()
+        .map(|&key| (key, old.get(key).cloned(), new.get(key).cloned()))
+        .filter(|(_, old, new)| old.is_some() || new.is_some())
+        .collect()
 }
 
 #[cfg(test)]
@@ -585,7 +616,7 @@ mod tests {
         let parse = |s: &str| DeviceConfig::from_table(&s.parse().unwrap());
         let pointer = "[pointer]\nmode='linear'\nsens=1\naccel=0\noffset=0\n";
         let s = parse(pointer).unwrap();
-        assert_eq!(DeviceConfig::from_table(&s.to_table()).unwrap(), s);
+        assert_eq!(parse(&file_text(s.pointer.to_table())).unwrap(), s);
         for bad in [
             "",
             "pointer=1",
@@ -601,7 +632,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agogica-read-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let at = |name: &str| dir.join(name);
-        let settings = toml::to_string(&base().to_table()).unwrap();
+        let settings = file_text(base().pointer.to_table());
         fs::write(at("good"), &settings).unwrap();
         fs::write(
             at("huge"),
@@ -625,49 +656,158 @@ mod tests {
         assert_eq!(results, [true; 7]);
     }
 
-    #[test]
-    fn try_changes_only_the_given_keys() {
-        let s = merge(&base(), &args(&["pointer.sens=0.2", "pointer.cap=5"])).unwrap();
-        let t = s.pointer.to_table();
-        assert_eq!(t["sens"].as_float(), Some(0.2));
-        assert_eq!(t["cap"].as_float(), Some(5.0));
-        assert_eq!(t["accel"].as_float(), Some(0.6));
+    fn configured() -> Resolved {
+        resolved(base(), Ok(None))
+    }
+
+    fn with_override(file: &str) -> Resolved {
+        resolved(base(), Ok(Some(file.parse().unwrap())))
+    }
+
+    fn keys(r: &Resolved) -> Vec<&str> {
+        r.changes.keys().map(String::as_str).collect()
     }
 
     #[test]
-    fn try_with_a_new_mode_keeps_only_sens_and_axis_factors() {
-        let tilted = merge(
-            &base(),
-            &args(&["pointer.sens_y=1.5", "pointer.angle_x=-10"]),
-        )
-        .unwrap();
-        let s = merge(
-            &tilted,
-            &args(&[
-                "pointer.mode=lut",
-                "pointer.step=1",
-                "pointer.points=[0, 1, 3]",
-            ]),
-        )
-        .unwrap();
-        assert_eq!(s.pointer.to_table()["sens"].as_float(), Some(0.12));
-        assert_eq!(s.pointer.sens_y, 1.5);
-        assert_eq!((s.pointer.angle_x, s.pointer.angle_y), (-10.0, 0.0));
-        assert!(s.pointer.to_table().get("accel").is_none());
-        assert!(merge(&base(), &args(&["pointer.mode=lut"])).is_err());
-        assert!(merge(&base(), &args(&["pointer.mode=linear", "pointer.sens=1"])).is_ok());
-    }
-
-    #[test]
-    fn try_removes_a_key_with_an_empty_value() {
-        let uncapped = merge(&base(), &args(&["pointer.cap="])).unwrap();
+    fn the_override_is_laid_over_the_base_key_by_key() {
+        assert_eq!(configured().settings, base());
+        assert_eq!(configured().source(), Source::Base);
+        let r = with_override("[pointer]\nsens = 0.5\naccel = 1");
         assert_eq!(
-            uncapped.pointer,
-            PointerConfig::linear(0.12, 0.6, 1.6, None)
+            r.settings.pointer,
+            PointerConfig::linear(0.5, 1.0, 1.6, Some(10.0))
         );
-        // Not set any more, and one that has to be there.
-        assert!(merge(&uncapped, &args(&["pointer.cap="])).is_err());
-        assert!(merge(&base(), &args(&["pointer.accel="])).is_err());
+        assert_eq!((r.source(), &r.ignored), (Source::Override, &None));
+        assert_eq!((keys(&r), &r.base), (vec!["accel", "sens"], &base()));
+    }
+
+    #[test]
+    fn an_override_with_another_mode_takes_the_place_of_the_base_curve() {
+        let r = with_override("[pointer]\nmode = 'lut'\nstep = 1\npoints = [0, 1, 3]\nsens_y = 2");
+        let lut = parse("mode='lut'\nsens=0.12\nsens_y=2\nstep=1\npoints=[0,1,3]").unwrap();
+        assert_eq!((r.settings.pointer, r.ignored), (lut, None));
+        let r = with_override("[pointer]\nmode = 'linear'\naccel = 1");
+        assert_eq!(
+            r.settings.pointer,
+            PointerConfig::linear(0.12, 1.0, 1.6, Some(10.0))
+        );
+    }
+
+    #[test]
+    fn an_override_that_cannot_be_used_is_passed_over_as_a_whole() {
+        let unreadable = resolved(base(), Err("not a regular file".into()));
+        assert_eq!(unreadable.ignored.as_deref(), Some("not a regular file"));
+        for bad in [
+            "sens = 1",
+            "pointer = 1",
+            "[pointer]\nsens = 0.5\n[scroll]\nsens = 1",
+            "[pointer]\nsens = 0.5\naccel = -1",
+            "[pointer]\nsens = 0.5\nstep = 1",
+            "[pointer]\nsens = 0.5\nmode = 'lut'",
+            "[pointer]\nsens = 0.5\nbogus = 1",
+        ] {
+            let r = with_override(bad);
+            assert!(r.ignored.is_some(), "{bad}");
+            assert_eq!(
+                (&r.settings, keys(&r), r.source()),
+                (&base(), vec![], Source::Base),
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn try_adds_to_the_changes_there_are() {
+        let r = assign(&configured(), &args(&["pointer.sens=0.2", "pointer.cap=5"])).unwrap();
+        let r = assign(&r, &args(&["pointer.accel = 1"])).unwrap();
+        assert_eq!(keys(&r), ["accel", "cap", "sens"]);
+        assert_eq!(
+            r.settings.pointer,
+            PointerConfig::linear(0.2, 1.0, 1.6, Some(5.0))
+        );
+        assert_eq!(with_override(&file_text(r.changes.clone())), r);
+    }
+
+    #[test]
+    fn try_of_the_configured_value_is_no_change() {
+        let r = assign(
+            &configured(),
+            &args(&["pointer.sens=0.12", "pointer.sens_x=1"]),
+        )
+        .unwrap();
+        assert_eq!(r, configured());
+        let capped = assign(&configured(), &args(&["pointer.cap=5"])).unwrap();
+        assert_eq!(keys(&capped), ["cap"]);
+        assert_eq!(
+            assign(&capped, &args(&["pointer.cap=10"])).unwrap(),
+            configured()
+        );
+    }
+
+    #[test]
+    fn try_with_a_new_mode_drops_the_changes_to_the_old_curve() {
+        let r = assign(
+            &configured(),
+            &args(&["pointer.accel=1", "pointer.sens_y=1.5"]),
+        )
+        .unwrap();
+        let lut = &args(&[
+            "pointer.mode=lut",
+            "pointer.step=1",
+            "pointer.points=[0, 1, 3]",
+        ]);
+        let r = assign(&r, lut).unwrap();
+        assert_eq!(keys(&r), ["mode", "points", "sens_y", "step"]);
+        assert_eq!(
+            (r.settings.pointer.sens, r.settings.pointer.sens_y),
+            (0.12, 1.5)
+        );
+        let r = assign(&r, &args(&["pointer.mode=linear"])).unwrap();
+        assert_eq!(keys(&r), ["sens_y"]);
+        assert_eq!(r.settings.pointer.curve, base().pointer.curve);
+        assert!(assign(&configured(), &args(&["pointer.mode=lut"])).is_err());
+    }
+
+    #[test]
+    fn reset_of_keys_puts_those_back_to_the_configured_values() {
+        let r = assign(&configured(), &args(&["pointer.sens=0.5", "pointer.cap=5"])).unwrap();
+        let capped = unassign(&r, &args(&["pointer.cap"])).unwrap();
+        assert_eq!(keys(&capped), ["sens"]);
+        assert_eq!(
+            capped.settings.pointer,
+            PointerConfig::linear(0.5, 0.6, 1.6, Some(10.0))
+        );
+        assert_eq!(
+            unassign(&r, &args(&["pointer.cap", "pointer.sens"])).unwrap(),
+            configured()
+        );
+        for (bad, named) in [
+            ("pointer.accel", "pointer.accel: has no"),
+            ("sens", "sens: expected"),
+        ] {
+            let e = unassign(&r, &args(&[bad])).unwrap_err();
+            assert!(e.contains(named), "{e}");
+        }
+    }
+
+    #[test]
+    fn reset_refuses_to_leave_changes_that_are_not_valid_alone() {
+        let lut = &args(&[
+            "pointer.mode=lut",
+            "pointer.step=1",
+            "pointer.points=[0, 1, 3]",
+        ]);
+        let r = assign(&configured(), lut).unwrap();
+        for (key, named) in [
+            (
+                "pointer.mode",
+                "pointer.points: unknown key for mode linear",
+            ),
+            ("pointer.step", "pointer.step: missing"),
+        ] {
+            let e = unassign(&r, &args(&[key])).unwrap_err();
+            assert!(e.contains(named), "{e}");
+        }
     }
 
     #[test]
@@ -681,36 +821,14 @@ mod tests {
             &["scroll.sens=1"],
             &["pointer.sens=abc"],
             &["pointer.step=1"],
+            &["pointer.cap="],
             &["pointer.mode=lut", "pointer.mode=linear"],
             &["pointer.sens=1", "pointer.sens=1"],
             &["pointer.sens=1\naccel = 2"],
             &["pointer.sens=1\n[pointer]"],
         ] {
-            assert!(merge(&base(), &args(bad)).is_err(), "{bad:?}");
+            assert!(assign(&configured(), &args(bad)).is_err(), "{bad:?}");
         }
-    }
-
-    #[test]
-    fn the_table_includes_sens() {
-        // 0.12 * (9.1 + 0.6 * 7.5^2 + 10 * (50 - 9.1)), past the knee at 9.1
-        let row = describe(&base().pointer)
-            .lines()
-            .find(|l| l.trim_start().starts_with("50 "))
-            .unwrap()
-            .to_string();
-        assert_eq!(
-            row.split_whitespace().collect::<Vec<_>>(),
-            ["50", "54.222", "1.084"]
-        );
-    }
-
-    #[test]
-    fn show_names_the_option_the_settings_belong_to() {
-        assert_eq!(
-            option_path("2nd-ergo"),
-            "services.agogica.devices.\"2nd-ergo\""
-        );
-        assert_eq!(option_path("default"), "services.agogica.default");
     }
 
     #[test]
@@ -719,55 +837,5 @@ mod tests {
         for bad in ["", "../x", "a/b", "a b", ".x", "a@b", "-d"] {
             assert!(!valid_name(bad), "{bad}");
         }
-    }
-
-    #[test]
-    fn nix_output_writes_small_numbers_without_an_exponent() {
-        let s = merge(
-            &base(),
-            &args(&[
-                "pointer.sens=5e-5",
-                "pointer.accel=0",
-                "pointer.angle_x=-2.5e-7",
-            ]),
-        )
-        .unwrap();
-        let n = to_nix(&s.pointer);
-        for line in ["sens = 0.00005;", "accel = 0.0;", "angle_x = -0.00000025;"] {
-            assert!(n.contains(line), "{n}");
-        }
-    }
-
-    #[test]
-    fn nix_output_has_floats() {
-        let n = to_nix(&base().pointer);
-        assert!(
-            n.contains("sens = 0.12;")
-                && n.contains("cap = 10.0;")
-                && n.contains("mode = \"linear\";"),
-            "{n}"
-        );
-        let n = to_nix(
-            &merge(
-                &base(),
-                &args(&["pointer.angle_x=-10", "pointer.angle_y=2.5"]),
-            )
-            .unwrap()
-            .pointer,
-        );
-        assert!(
-            n.contains("angle_x = -10.0;") && n.contains("angle_y = 2.5;"),
-            "{n}"
-        );
-    }
-
-    #[test]
-    fn nix_output_has_no_negative_zero() {
-        let s = parse("mode='lut'\nsens=1\nstep=1\npoints=[-0.0, 1]\nangle_x=-0.0").unwrap();
-        let n = to_nix(&s);
-        assert!(
-            n.contains("points = [ 0.0 1.0 ];") && !n.contains("-0.0"),
-            "{n}"
-        );
     }
 }
