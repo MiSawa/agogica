@@ -118,8 +118,8 @@ let
       "systemd-tmpfiles-setup.service"
     ];
     restartTriggers = [ config.environment.etc."agogica/${name}.toml".source ];
-    # Another program may hold the grab for a while, and each failed start is a restart
-    # a second later: do not count them, or the instance would stay failed after five.
+    # Another program may hold the grab for a while, and each failed start is a restart:
+    # do not count them, or the instance would stay failed after five.
     startLimitIntervalSec = 0;
     serviceConfig = {
       # A uaccess tag on uinput (Steam's rule) has logind add a user ACL entry while the
@@ -128,7 +128,10 @@ let
       ExecStartPre = "+${pkgs.acl}/bin/setfacl -m g:uinput:rw /dev/uinput";
       ExecStart = "${lib.getExe cfg.package} run ${name} /dev/input/%i";
       Restart = "on-failure";
+      # From a second up to ten, so that a start that keeps failing is not tried every second.
       RestartSec = 1;
+      RestartSteps = 4;
+      RestartMaxDelaySec = 10;
       # The nodes are root:input and /dev/uinput is root:uinput, opened through the
       # supplementary groups. PrivateDevices would hide both /dev/input and /dev/uinput
       # (systemd.exec(5)).

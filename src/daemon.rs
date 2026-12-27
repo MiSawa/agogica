@@ -34,8 +34,8 @@ impl Core {
     /// also removes the key events that the kernel still has queued, so the state is
     /// newer than every key event read before it and older than every one read after:
     /// the rest of this read is thrown away, the clone gets what differs, and the key
-    /// events that follow count again at once. Only the other events wait for the next
-    /// SYN_REPORT, since their frame may have lost its beginning.
+    /// events that follow count again at once. The other events wait for the next
+    /// SYN_REPORT when the read ended inside a frame, which then has lost its beginning.
     fn feed(
         &mut self,
         transform: &PointerTransform,
@@ -43,7 +43,11 @@ impl Core {
         key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
     ) -> io::Result<Vec<Vec<InputEvent>>> {
         let mut out: Vec<Vec<InputEvent>> = Vec::new();
-        for ev in events {
+        let is_report = |ev: &InputEvent| {
+            ev.event_type() == EventType::SYNCHRONIZATION && ev.code() == SynchronizationCode::SYN_REPORT.0
+        };
+        let mut events = events.into_iter();
+        while let Some(ev) = events.next() {
             if ev.event_type() != EventType::SYNCHRONIZATION {
                 if !self.cut || ev.event_type() == EventType::KEY {
                     self.frame.push(ev);
@@ -51,14 +55,13 @@ impl Core {
             } else if ev.code() == SynchronizationCode::SYN_DROPPED.0 {
                 self.frame.clear();
                 self.acc.reset_timing();
-                self.cut = true;
+                self.cut = !events.by_ref().last().is_some_and(|last| is_report(&last));
                 let now = key_state()?;
                 let changed = |k: &KeyCode| now.contains(*k) != self.down.contains(*k);
                 let keys: Vec<KeyCode> = self.down.iter().chain(now.iter()).filter(changed).collect();
                 out.push(keys.iter().map(|k| InputEvent::new(EventType::KEY.0, k.0, now.contains(*k) as i32)).collect());
                 self.down = now;
-                break;
-            } else if ev.code() == SynchronizationCode::SYN_REPORT.0 {
+            } else if is_report(&ev) {
                 let t_us = ev.timestamp().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_micros() as u64);
                 out.push(self.end_frame(transform, t_us));
                 self.cut = false;
@@ -142,16 +145,16 @@ fn grab_if_idle(dev: &mut RawDevice) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Watches for overrides, and for /run/agogica itself to appear, as it does again after
-/// it was removed. The first fails while the directory is missing.
-fn watch(inotify: &OwnedFd) {
+/// Watches for /run/agogica to appear, as it does again after it was removed, and then
+/// for overrides in it. Says whether the directory is there to be watched.
+fn watch(inotify: &OwnedFd) -> bool {
     let add = |path: &str, mask: u32| {
         let path = CString::new(path).unwrap();
-        unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), path.as_ptr(), mask) };
+        unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), path.as_ptr(), mask) >= 0 }
     };
-    let changed = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO;
-    add(config::RUN_DIR, changed | libc::IN_DELETE_SELF | libc::IN_MOVE_SELF);
     add("/run", libc::IN_CREATE | libc::IN_MOVED_TO);
+    let changed = libc::IN_CLOSE_WRITE | libc::IN_CREATE | libc::IN_DELETE | libc::IN_MOVED_FROM | libc::IN_MOVED_TO;
+    add(config::RUN_DIR, changed)
 }
 
 fn drain(fd: &OwnedFd) {
@@ -166,7 +169,9 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
         return Err(format!("inotify_init1: {}", errno()));
     }
     let inotify = unsafe { OwnedFd::from_raw_fd(inotify) };
-    watch(&inotify);
+    if !watch(&inotify) {
+        eprintln!("cannot watch {} yet: {}", config::RUN_DIR, errno());
+    }
     let mut current = config::effective(name)?;
     if let Some(why) = &current.ignored {
         eprintln!("override ignored: {why}");
@@ -191,8 +196,6 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
     if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
         return Err(format!("O_NONBLOCK: {}", errno()));
     }
-    let mut clone = clone_of(&dev, &format!("agogica {name}")).map_err(|e| format!("uinput: {e}"))?;
-
     // An error of the device: ENODEV is how its unplugging shows.
     let gone = |what: &str, e: io::Error| match e.raw_os_error() {
         Some(libc::ENODEV) => {
@@ -201,18 +204,32 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
         }
         _ => Err(format!("{what}: {e}")),
     };
-    let mut core = Core::default();
-    let mut grabbed = false;
+    // Until the grab, others read the events from the device itself. The clone comes
+    // after it, so that a start that cannot grab shows no device.
+    let mut waiting = false;
     loop {
-        if !grabbed {
-            grabbed = match grab_if_idle(&mut dev) {
-                Ok(grabbed) => grabbed,
-                Err(e) => return gone(&format!("grab {path}"), e),
-            };
-            if grabbed {
-                eprintln!("grabbed {path}, serving as \"agogica {name}\" ({:?} settings)", current.source);
-            }
+        match grab_if_idle(&mut dev) {
+            Ok(true) => break,
+            Ok(false) => {}
+            Err(e) => return gone(&format!("grab {path}"), e),
         }
+        if !waiting {
+            eprintln!("{path} has a key down, waiting for its release before grabbing");
+        }
+        waiting = true;
+        let mut pollfd = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        unsafe { libc::poll(&mut pollfd, 1, -1) };
+        if let Err(e) = dev.fetch_events().map(|events| events.count())
+            && e.kind() != io::ErrorKind::WouldBlock
+        {
+            return gone("read", e);
+        }
+    }
+    let mut clone = clone_of(&dev, &format!("agogica {name}")).map_err(|e| format!("uinput: {e}"))?;
+    eprintln!("grabbed {path}, serving as \"agogica {name}\" ({:?} settings)", current.source);
+
+    let mut core = Core::default();
+    loop {
         let mut fds = [
             libc::pollfd { fd, events: libc::POLLIN, revents: 0 },
             libc::pollfd { fd: inotify.as_raw_fd(), events: libc::POLLIN, revents: 0 },
@@ -247,10 +264,6 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(e) => return gone("read", e),
             };
-            // Until the grab, others read these events from the device itself.
-            if !grabbed {
-                continue;
-            }
             let frames = match core.feed(&transform, events, || dev.get_key_state()) {
                 Ok(frames) => frames,
                 Err(e) => return gone("key state", e),
@@ -322,5 +335,8 @@ mod tests {
         feed(&mut core, &[(DROPPED, 0)], &[]);
         assert_eq!(feed(&mut core, &[(X, 5), (LEFT, 1), (SYN, 0), (X, 5), (SYN, 0)], &[]), [[(LEFT, 1)], [(X, 10)]]);
         assert_eq!(feed(&mut core, &[(DROPPED, 0)], &[]), [[(LEFT, 0)]]);
+        // A read that ends with its frame leaves the next frame whole.
+        assert!(feed(&mut core, &[(DROPPED, 0), (X, 9), (SYN, 0)], &[]).is_empty());
+        assert_eq!(feed(&mut core, &[(X, 5), (SYN, 0)], &[]), [[(X, 10)]]);
     }
 }

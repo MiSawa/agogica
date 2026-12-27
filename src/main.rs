@@ -53,7 +53,9 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
         .command("run");
 
     let name = device(dir);
-    let assignments = positional::<String>("pointer.KEY=VALUE").some("expected pointer.key=value");
+    let assignments = positional::<String>("pointer.KEY=VALUE")
+        .help("an empty value, as in pointer.cap=, removes the key")
+        .some("expected pointer.key=value");
     let try_ = construct!(Command::Try { name, assignments })
         .to_options()
         .descr("change the settings until `reset` or reboot")
@@ -88,8 +90,11 @@ fn fail(msg: impl std::fmt::Display) -> ExitCode {
 }
 
 /// Not `print!`, which panics when no one reads any more, as in `agogica show x | true`.
-fn print(text: &str) {
-    let _ = std::io::stdout().write_all(text.as_bytes());
+fn print(text: &str) -> Result<(), String> {
+    match std::io::stdout().write_all(text.as_bytes()) {
+        Err(e) if e.kind() != std::io::ErrorKind::BrokenPipe => Err(format!("stdout: {e}")),
+        _ => Ok(()),
+    }
 }
 
 fn real_main(command: Command) -> Result<(), String> {
@@ -102,8 +107,7 @@ fn real_main(command: Command) -> Result<(), String> {
             }
             let next = config::merge(&current.settings, &assignments)?;
             config::write_override(&name, &next)?;
-            print(&config::describe(&next.pointer));
-            Ok(())
+            print(&config::describe(&next.pointer))
         }
         Command::Reset { name } => config::remove_override(&name),
         Command::Show { name } => {
@@ -121,8 +125,7 @@ fn real_main(command: Command) -> Result<(), String> {
                 config::describe(&settings.pointer),
                 config::option_path(&name),
                 config::to_nix(&settings.pointer)
-            ));
-            Ok(())
+            ))
         }
         Command::Check { file } => {
             config::read_settings(&file)?;

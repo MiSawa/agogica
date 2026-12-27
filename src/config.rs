@@ -296,17 +296,15 @@ pub fn write_override(name: &str, s: &DeviceConfig) -> Result<(), String> {
 }
 
 pub fn remove_override(name: &str) -> Result<(), String> {
-    let base = base_path(name);
-    if !base.exists() {
-        return Err(format!("{name}: no such device (no {})", base.display()));
-    }
-    let path = override_path(name);
+    let (path, base) = (override_path(name), base_path(name));
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(format!("{}: {e}", path.display())),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        Err(_) if base.exists() => Ok(()),
+        Err(_) => Err(format!("{name}: no such device (no {})", base.display())),
     }
 }
+
 pub fn option_path(name: &str) -> String {
     match name {
         "default" => "services.agogica.default".into(),
@@ -321,11 +319,7 @@ pub fn to_nix(s: &PointerConfig) -> String {
             // Nix has no float without a point, such as the 5e-5 that {:?} writes.
             Value::Float(f) if f.abs() < 1e-4 && *f != 0.0 => format!("{f}"),
             Value::Float(f) => format!("{f:?}"),
-            Value::Integer(i) => format!("{i}.0"),
-            Value::Array(a) => format!(
-                "[ {} ]",
-                a.iter().map(val).collect::<Vec<_>>().join(" ")
-            ),
+            Value::Array(a) => format!("[ {} ]", a.iter().map(val).collect::<Vec<_>>().join(" ")),
             other => other.to_string(),
         }
     }

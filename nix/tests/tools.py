@@ -159,7 +159,3 @@ if __name__ == "__main__":
         d = find(args[0])
         d.grab()
         d.ungrab()
-    elif cmd == "plant":
-        # links to args[0] under the name args[1] followed by each of the next process ids
-        for pid in range(os.getpid(), os.getpid() + 500):
-            os.symlink(args[0], f"{args[1]}{pid}")
