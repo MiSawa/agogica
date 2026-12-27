@@ -281,8 +281,9 @@ mod tests {
             let mut a = Accelerator::default();
             let (mut t_us, mut dt) = (1_000_000, MAX_DT_MS);
             for _ in 0..50 {
-                // Never (0, 0), which is no frame.
-                let (dx, dy) = ((r() * 81.0) as i32 - 40, 1 + (r() * 40.0) as i32);
+                let (dx, dy) = ((r() * 81.0) as i32 - 40, (r() * 81.0) as i32 - 40);
+                // Not (0, 0), which is no frame.
+                let dx = if (dx, dy) == (0, 0) { 1 } else { dx };
                 assert_eq!(a.frame(&t, t_us, dx, dy), reference(dt, dx, dy), "{c:?}");
                 let us = 100 + (r() * 20_000.0) as u64;
                 (t_us, dt) = (t_us + us, us as f64 / 1000.0);
