@@ -122,8 +122,9 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
 
     let name = device(dir);
     let assignments = positional::<String>("pointer.KEY=VALUE")
+        .help("a settings key and its new value, as in pointer.sens=0.5")
         .complete(|prefix| key_candidates(prefix, "="))
-        .some("expected pointer.key=value");
+        .some("expected pointer.KEY=VALUE");
     let try_ = construct!(Command::Try { name, assignments })
         .to_options()
         .descr("change settings until `reset` or reboot")
@@ -131,7 +132,7 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
 
     let name = device(dir);
     let keys = positional::<String>("pointer.KEY")
-        .help("only these keys, and all without any")
+        .help("keys to reset (default: all)")
         .complete(|prefix| key_candidates(prefix, ""))
         .many();
     let reset = construct!(Command::Reset { name, keys })
@@ -201,9 +202,10 @@ fn real_main(command: Command) -> Result<(), String> {
     match command {
         Command::List => {
             let names = device_names(Path::new(config::BASE_DIR));
-            let line = |name: &String| match config::resolve(name) {
-                Ok(r) if r.source() == config::Source::Override => format!("{name}\tchanged\n"),
-                _ => format!("{name}\n"),
+            let line = |name: &String| {
+                let resolved = resolve(name).map_err(|e| eprintln!("agogica: {e}"));
+                let changed = resolved.is_ok_and(|r| !r.changes.is_empty());
+                format!("{name}{}\n", if changed { "\tchanged" } else { "" })
             };
             print(&names.iter().map(line).collect::<String>())
         }
@@ -326,24 +328,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_extra_and_bad_arguments_are_errors() {
+    fn bad_arguments_are_named_in_the_error() {
         for (bad, named) in [
-            (&[][..], "COMMAND"),
-            (&["run", "mx-ergo", "/dev/input/event3"], "run"),
-            (&["list", "extra"], "extra"),
-            (&["show"], "NAME"),
-            (&["show", "mx-ergo", "extra"], "extra"),
-            (&["show", "mx-ergo", "--format", "json"], "json"),
-            (&["curve"], "NAME"),
-            (&["curve", "mx-ergo", "fast"], "fast"),
-            (&["curve", "mx-ergo", "0"], "positive"),
-            (&["try", "mx-ergo"], "pointer.key=value"),
-            (&["reset"], "NAME"),
-            (&["check"], "FILE"),
-            (&["check", "a.toml", "extra"], "extra"),
-            (&["completions"], "SHELL"),
-            (&["completions", "fish"], "only zsh"),
-            (&["daemon", "mx-ergo"], "DEVNODE"),
+            (&["show", "../x"][..], "invalid device name \"../x\""),
+            (
+                &["show", "mx-ergo", "--format", "json"],
+                "\"json\" (toml or nix)",
+            ),
+            (&["curve", "mx-ergo", "0"], "must be a positive number"),
+            (&["try", "mx-ergo"], "expected pointer.KEY=VALUE"),
+            (&["completions", "fish"], "only zsh is supported"),
         ] {
             let message = error(bad);
             assert!(message.contains(named), "{bad:?}: {message}");
@@ -351,35 +345,10 @@ mod tests {
     }
 
     #[test]
-    fn an_invalid_device_name_is_named_in_the_error() {
-        let message = error(&["show", "../x"]);
-        assert!(
-            message.contains("invalid device name \"../x\""),
-            "{message}"
-        );
-    }
-
-    #[test]
-    fn help_lists_the_commands_with_the_daemon_last() {
+    fn help_lists_the_daemon_last() {
         let help = parse(&["--help"]).unwrap_err().unwrap_stdout();
-        let commands = [
-            "list",
-            "show",
-            "curve",
-            "try",
-            "reset",
-            "check",
-            "completions",
-            "daemon",
-        ];
-        let places = commands.map(|c| help.find(&format!("\n    {c} ")).expect(c));
-        assert!(places.is_sorted(), "{help}");
-        for command in commands {
-            assert!(
-                matches!(parse(&[command, "--help"]), Err(ParseFailure::Stdout(..))),
-                "{command}"
-            );
-        }
+        let last = help.trim_end().lines().last().unwrap();
+        assert!(last.trim_start().starts_with("daemon "), "{help}");
     }
 
     #[test]

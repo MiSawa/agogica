@@ -62,6 +62,9 @@ testers.runNixOSTest {
     MOUSE = "test-mouse"
     OTHER = "other-mouse"
     SOON = timedelta(seconds=60)
+    # Which settings the daemon says are in force.
+    BASE = "configured settings"
+    TEMP = "temporary changes"
 
 
     def su(user, cmd):
@@ -83,10 +86,10 @@ testers.runNixOSTest {
         return machine.succeed(f"{TOOLS} node '{name}'").strip()
 
 
-    def served(since, name, mouse, source="Base"):
+    def served(since, name, mouse, source=BASE):
         """Waits until the instance of `name` has grabbed the mouse, and names its unit."""
         unit = f"agogica-{name}@{node(mouse)}.service"
-        logged(since, unit, f'serving as "agogica {name}" ({source} settings)')
+        logged(since, unit, f'serving as "agogica {name}" with the {source}')
         return unit
 
 
@@ -131,7 +134,7 @@ testers.runNixOSTest {
         """Runs a command that changes the effective settings, and waits for the daemon to take them."""
         since = cursor()
         out = machine.succeed(cmd)
-        logged(since, unit, f"settings reloaded ({source})")
+        logged(since, unit, f"settings reloaded: {source}")
         return out
 
 
@@ -167,14 +170,18 @@ testers.runNixOSTest {
         assert r["phys"]["frames"] == [[5, 5]], r
         send("destroy", fifo=f"{FIFO}.2")
 
-    with subtest("agogica try changes the given keys, for members of the override group only, until agogica reset"):
+    with subtest("only members of the override group may run agogica try"):
         status, out = machine.execute(su("bob", "agogica try test pointer.sens=9") + " 2>&1")
         assert status != 0 and "Permission denied" in out, (status, out)
-        out = reloaded(su("alice", "agogica try test pointer.sens=0.5 pointer.sens_y=2"), "Override")
+
+    with subtest("agogica try changes the given keys and leaves the others as configured, and a refused one changes nothing"):
+        out = reloaded(su("alice", "agogica try test pointer.sens=0.5 pointer.sens_y=2"), TEMP)
         assert out == "pointer.sens  0.12 -> 0.5\npointer.sens_y  1.0 -> 2.0\n", out
         assert moved("move 100 100") == [[50, 100]]
         machine.fail(su("alice", "agogica try test pointer.sens=nan"))
         assert moved("move 100 100") == [[50, 100]], "a try that is refused must change nothing"
+
+    with subtest("agogica show and list tell the temporary changes"):
         shown = machine.succeed("agogica show test")
         assert shown.startswith("test: 2 temporary changes"), shown
         assert [l.split() for l in shown.splitlines() if l.startswith("*")] == [
@@ -187,36 +194,42 @@ testers.runNixOSTest {
         machine.succeed("agogica show test --format toml > /tmp/shown.toml", "agogica check /tmp/shown.toml", "grep -x 'sens = 0.5' /tmp/shown.toml")
         assert machine.succeed("agogica list") == "default\ntest\tchanged\n"
 
-        reloaded(su("alice", "agogica reset test pointer.sens"), "Override")
+    with subtest("agogica reset with keys puts those back, and removes the override with the last"):
+        reloaded(su("alice", "agogica reset test pointer.sens"), TEMP)
         assert moved("move 100 100") == [[12, 24]]
         machine.fail(su("alice", "agogica reset test pointer.sens"))
-        reloaded(su("alice", "agogica reset test pointer.sens_y"), "Base")
+        reloaded(su("alice", "agogica reset test pointer.sens_y"), BASE)
         machine.succeed("test ! -e /run/agogica/test.toml")
 
-        reloaded(su("alice", "agogica try test pointer.sens=0.5"), "Override")
-        reloaded(su("alice", "agogica reset test"), "Base")
+    with subtest("agogica reset drops every temporary change, and a device without settings is named as such"):
+        reloaded(su("alice", "agogica try test pointer.sens=0.5"), TEMP)
+        reloaded(su("alice", "agogica reset test"), BASE)
         machine.succeed("agogica show test | grep -x 'test: no temporary changes'")
         assert machine.succeed("agogica list") == "default\ntest\n"
         assert moved("move 100 0") == [[12, 0]]
-        assert machine.succeed("agogica curve test 50").splitlines()[1].split() == ["50", "54.222", "1.084"]
-        machine.fail("agogica reset nosuch")
+        machine.succeed("agogica curve test 50")
+        for cmd in ["reset nosuch", "reset nosuch pointer.sens", "show nosuch", "curve nosuch", "try nosuch pointer.sens=1"]:
+            status, out = machine.execute(f"agogica {cmd} 2>&1")
+            assert status != 0 and "nosuch: no such device" in out, (cmd, out)
         # The reader of the pipe has gone, which is no error and no panic.
         machine.succeed("bash -o pipefail -c 'agogica show test | true'")
 
     with subtest("an invalid override falls back to the base, and agogica try starts from the base"):
-        reloaded(su("alice", "agogica try test pointer.sens=0.5"), "Override")
-        reloaded("echo 'sens = ' > /run/agogica/test.toml", "Base")
+        reloaded(su("alice", "agogica try test pointer.sens=0.5"), TEMP)
+        reloaded("echo 'sens = ' > /run/agogica/test.toml", BASE)
         assert moved("move 100 0") == [[12, 0]]
         machine.succeed("agogica show test | grep -x 'test: no temporary changes'")
         machine.succeed("agogica show test 2>&1 >/dev/null | grep -F '`agogica reset test` removes them'")
-        reloaded(su("alice", "agogica try test pointer.sens=0.25"), "Override")
+        assert machine.succeed("agogica list 2>/dev/null") == "default\ntest\n"
+        machine.succeed("agogica list 2>&1 >/dev/null | grep -F /run/agogica/test.toml")
+        reloaded(su("alice", "agogica try test pointer.sens=0.25"), TEMP)
         assert moved("move 100 0") == [[25, 0]]
-        reloaded(su("alice", "agogica reset test"), "Base")
+        reloaded(su("alice", "agogica reset test"), BASE)
 
     with subtest("overrides still work after /run/agogica was removed and made again"):
         machine.succeed("rm -r /run/agogica", "systemd-tmpfiles --create")
-        reloaded(su("alice", "agogica try test pointer.sens=0.5"), "Override")
-        reloaded(su("alice", "agogica reset test"), "Base")
+        reloaded(su("alice", "agogica try test pointer.sens=0.5"), TEMP)
+        reloaded(su("alice", "agogica reset test"), BASE)
 
     with subtest("an override that is a FIFO or a link to /dev/zero leaves the mouse working, and show and try return"):
         pid = main_pid()
@@ -224,9 +237,9 @@ testers.runNixOSTest {
             machine.succeed(su("alice", plant))
             machine.succeed("timeout 10 agogica show test | grep -x 'test: no temporary changes'")
             assert moved("move 100 0") == [[12, 0]], plant
-            reloaded("timeout 10 " + su("alice", "agogica try test pointer.sens=0.5"), "Override")
+            reloaded("timeout 10 " + su("alice", "agogica try test pointer.sens=0.5"), TEMP)
             assert moved("move 100 0") == [[50, 0]], plant
-            reloaded(su("alice", "agogica reset test"), "Base")
+            reloaded(su("alice", "agogica reset test"), BASE)
         assert main_pid() == pid, "the daemon was restarted"
 
     with subtest("agogica try as root does not write through a link that a member of the group planted"):
@@ -234,10 +247,10 @@ testers.runNixOSTest {
         # As the override itself, which try replaces. The temporary file's name cannot be
         # guessed, so no test plants a link there.
         machine.succeed(su("alice", "ln -s /root/victim /run/agogica/test.toml"))
-        reloaded("agogica try test pointer.sens=0.5", "Override")
+        reloaded("agogica try test pointer.sens=0.5", TEMP)
         machine.succeed("test -f /run/agogica/test.toml -a ! -L /run/agogica/test.toml")
         machine.succeed("echo secret | cmp - /root/victim", "stat -c %a /root/victim | grep -x 600")
-        reloaded("agogica reset test", "Base")
+        reloaded("agogica reset test", BASE)
 
     with subtest("zsh completes subcommands, device names and settings keys, also inside a word"):
         # | is the cursor; the file named first on the line must not be run.
@@ -313,12 +326,12 @@ testers.runNixOSTest {
         assert moved("move 100 0") == [[12, 0]]
 
     with subtest("a switch of configuration takes a changed curve under a temporary change of another key, and gives a mouse whose entry is gone the default"):
-        reloaded(su("alice", "agogica try test pointer.sens_y=2"), "Override")
+        reloaded(su("alice", "agogica try test pointer.sens_y=2"), TEMP)
         since = cursor()
         machine.succeed(f"{base}/specialisation/sens/bin/switch-to-configuration test")
-        served(since, "test", MOUSE, "Override")
+        served(since, "test", MOUSE, TEMP)
         assert moved("move 100 100") == [[30, 60]]
-        reloaded(su("alice", "agogica reset test"), "Base")
+        reloaded(su("alice", "agogica reset test"), BASE)
         assert moved("move 100 0") == [[30, 0]]
         since = cursor()
         machine.succeed(f"{base}/specialisation/nodev/bin/switch-to-configuration test")

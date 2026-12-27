@@ -170,7 +170,8 @@ fn watch(inotify: &OwnedFd) -> bool {
         | libc::IN_CREATE
         | libc::IN_DELETE
         | libc::IN_MOVED_FROM
-        | libc::IN_MOVED_TO;
+        | libc::IN_MOVED_TO
+        | libc::IN_ATTRIB;
     add(config::RUN_DIR, changed)
 }
 
@@ -191,7 +192,7 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
     }
     let mut current = config::resolve(name)?;
     if let Some(why) = &current.ignored {
-        eprintln!("override ignored: {why}");
+        eprintln!("temporary changes ignored: {why}");
     }
     let mut transform = PointerTransform::from(&current.settings.pointer);
 
@@ -249,8 +250,8 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
     let mut clone =
         clone_of(&dev, &format!("agogica {name}")).map_err(|e| format!("uinput: {e}"))?;
     eprintln!(
-        "grabbed {path}, serving as \"agogica {name}\" ({:?} settings)",
-        current.source()
+        "grabbed {path}, serving as \"agogica {name}\" with the {}",
+        current.state()
     );
 
     let mut core = Core::default();
@@ -282,10 +283,10 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
                     if next.ignored != current.ignored
                         && let Some(why) = &next.ignored
                     {
-                        eprintln!("override ignored: {why}");
+                        eprintln!("temporary changes ignored: {why}");
                     }
-                    if (&next.settings, next.source()) != (&current.settings, current.source()) {
-                        eprintln!("settings reloaded ({:?})", next.source());
+                    if (&next.settings, next.state()) != (&current.settings, current.state()) {
+                        eprintln!("settings reloaded: {}", next.state());
                     }
                     transform = PointerTransform::from(&next.settings.pointer);
                     current = next;
