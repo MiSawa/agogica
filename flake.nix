@@ -20,6 +20,20 @@
             package = self'.packages.default;
             vm = pkgs.callPackage ./nix/tests/vm.nix { agogica = self'.packages.default; };
             eval = pkgs.callPackage ./nix/tests/eval.nix { agogica = self'.packages.default; };
+            lint = self'.packages.default.overrideAttrs (old: {
+              name = "agogica-lint";
+              nativeBuildInputs = old.nativeBuildInputs ++ [
+                pkgs.clippy
+                pkgs.rustfmt
+              ];
+              buildPhase = ''
+                cargo fmt --check
+                cargo clippy --offline --all-targets -- -D warnings
+              '';
+              doCheck = false;
+              installPhase = "touch $out";
+              dontFixup = true;
+            });
           };
         };
     };
