@@ -9,6 +9,14 @@ let
   tomlFormat = pkgs.formats.toml { };
   hex4 = lib.types.strMatching "[0-9a-fA-F]{4}";
 
+  number =
+    description:
+    lib.mkOption {
+      type = lib.types.nullOr lib.types.number;
+      default = null;
+      inherit description;
+    };
+
   pointerType = lib.types.submodule {
     options = {
       mode = lib.mkOption {
@@ -20,9 +28,11 @@ let
         description = ''
           `linear`: Raw Accel "Linear" in gain mode. The gain (slope of output speed) is 1
           up to `offset`, then rises by `2 * accel` per count/ms, up to `cap`.
-          `accel = 0` is no acceleration.
+          `accel = 0` is no acceleration. `accel` and `offset` must be set.
           `lut`: output speeds at 0, `step`, 2 * `step`, ... joined by straight lines.
-          Speeds are counts per millisecond; the output is scaled by `sens`.
+          `step` and `points` must be set.
+          Speeds are counts per millisecond; the output is scaled by `sens`. A key that must
+          be set and is not, or a key of the other mode, fails the build.
         '';
       };
       sens = lib.mkOption {
@@ -30,72 +40,32 @@ let
         default = 1.0;
         description = "Output scale, applied after the curve.";
       };
-      sens_x = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = "Extra output scale for the horizontal axis, on top of `sens`. Unset is 1.";
-      };
-      sens_y = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = "Extra output scale for the vertical axis, on top of `sens`. Unset is 1.";
-      };
-      domain_x = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = ''
-          Weight of horizontal motion, once turned by `angle_x` and `angle_y`, when measuring
-          the speed the curve reads (Raw Accel's Domain), e.g. to even out axes of different
-          resolution. Does not scale the motion.
-          Unset is 1.
-        '';
-      };
-      domain_y = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = "Like `domain_x`, for the vertical axis.";
-      };
-      angle_x = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = ''
-          Degrees to turn the direction of horizontal counts, clockwise on screen, from -180
-          to 180. It is the correction: when rolling the ball sideways drifts the cursor 10
-          degrees clockwise, set -10. Applied first: the curve reads the speed of the corrected
-          motion, and `domain_x`/`domain_y` and `sens_x`/`sens_y` act on the corrected axes.
-          Must be within 45 degrees of `angle_y`; the same value in both is a plain rotation.
-          Unset is 0.
-        '';
-      };
-      angle_y = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = "Like `angle_x`, for the direction of vertical counts.";
-      };
-      accel = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = "Linear: gain growth per count/ms (0 or more).";
-      };
-      offset = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = "Linear: speed in counts/ms below which there is no acceleration.";
-      };
-      cap = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = "Linear: highest gain (at least 1). Unset for no cap.";
-      };
-      step = lib.mkOption {
-        type = lib.types.nullOr lib.types.number;
-        default = null;
-        description = "Lut: spacing of the points in counts/ms.";
-      };
+      sens_x = number "Extra output scale for the horizontal axis, on top of `sens`. Unset is 1.";
+      sens_y = number "Extra output scale for the vertical axis, on top of `sens`. Unset is 1.";
+      domain_x = number ''
+        Weight of horizontal motion, once turned by `angle_x` and `angle_y`, when measuring
+        the speed the curve reads (Raw Accel's Domain), e.g. to even out axes of different
+        resolution. Does not scale the motion.
+        Unset is 1.
+      '';
+      domain_y = number "Like `domain_x`, for the vertical axis.";
+      angle_x = number ''
+        Degrees to turn the direction of horizontal counts, clockwise on screen, from -180
+        to 180. It is the correction: when rolling the ball sideways drifts the cursor 10
+        degrees clockwise, set -10. Applied first: the curve reads the speed of the corrected
+        motion, and `domain_x`/`domain_y` and `sens_x`/`sens_y` act on the corrected axes.
+        Must be within 45 degrees of `angle_y`; the same value in both is a plain rotation.
+        Unset is 0.
+      '';
+      angle_y = number "Like `angle_x`, for the direction of vertical counts.";
+      accel = number "Linear, must be set: gain growth per count/ms (0 or more).";
+      offset = number "Linear, must be set: speed in counts/ms below which there is no acceleration.";
+      cap = number "Linear: highest gain (at least 1). Unset for no cap.";
+      step = number "Lut, must be set: spacing of the points in counts/ms.";
       points = lib.mkOption {
         type = lib.types.nullOr (lib.types.listOf lib.types.number);
         default = null;
-        description = "Lut: output speeds, at least 2, starting at 0 and never decreasing.";
+        description = "Lut, must be set: output speeds, at least 2, starting at 0 and never decreasing.";
       };
     };
   };
