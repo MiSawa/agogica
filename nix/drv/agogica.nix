@@ -6,16 +6,16 @@
 
 rustPlatform.buildRustPackage {
   pname = "agogica";
-  version = (lib.importTOML ../Cargo.toml).package.version;
+  version = (lib.importTOML ../../Cargo.toml).package.version;
   src = lib.fileset.toSource {
-    root = ../.;
+    root = ../..;
     fileset = lib.fileset.unions [
-      ../Cargo.toml
-      ../Cargo.lock
-      ../src
+      ../../Cargo.toml
+      ../../Cargo.lock
+      ../../src
     ];
   };
-  cargoLock.lockFile = ../Cargo.lock;
+  cargoLock.lockFile = ../../Cargo.lock;
   nativeBuildInputs = [ installShellFiles ];
   postInstall = ''
     substitute ${./completion.zsh} completion.zsh --replace-fail @agogica@ $out/bin/agogica

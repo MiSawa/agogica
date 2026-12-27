@@ -13,7 +13,7 @@ let
   system =
     settings:
     (nixos {
-      imports = [ ../module.nix ];
+      imports = [ ../nixos/module.nix ];
       services.agogica = {
         enable = true;
         package = agogica;
@@ -45,7 +45,7 @@ let
   pointer.accel = 0.5;
   device = vendor: product: { inherit vendor product pointer; };
   docs = nixosOptionsDoc {
-    options = { inherit ((nixos ../module.nix).options.services) agogica; };
+    options = { inherit ((nixos ../nixos/module.nix).options.services) agogica; };
   };
 in
 assert lib.assertMsg (evaluates "x" { devices.x = device "0001" "0002"; }) "a device with pointer does not evaluate";

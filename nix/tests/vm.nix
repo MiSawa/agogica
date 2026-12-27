@@ -13,7 +13,7 @@ testers.runNixOSTest {
   nodes.machine =
     { lib, ... }:
     {
-      imports = [ ../module.nix ];
+      imports = [ ../nixos/module.nix ];
       services.agogica = {
         enable = true;
         package = agogica;

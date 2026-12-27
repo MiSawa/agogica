@@ -182,8 +182,8 @@ in
     enable = lib.mkEnableOption "per-device pointer acceleration curves (agogica)";
     package = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ./package.nix { };
-      defaultText = lib.literalExpression "pkgs.callPackage ./package.nix { }";
+      default = pkgs.callPackage ../drv/agogica.nix { };
+      defaultText = lib.literalExpression "pkgs.callPackage ../drv/agogica.nix { }";
       description = "The agogica package.";
     };
     overrideGroup = lib.mkOption {
