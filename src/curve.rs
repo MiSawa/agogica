@@ -101,7 +101,7 @@ impl PointerConfig {
         }
     }
 
-    pub fn gameball() -> PointerConfig {
+    pub fn example_trackball() -> PointerConfig {
         Self::linear(0.12, 0.6, 1.6, Some(10.0))
     }
 }
@@ -124,12 +124,20 @@ mod tests {
 
     #[test]
     fn multiplier_at_50_matches_raw_accel() {
-        near(multiplier(&PointerConfig::gameball(), 50.0), 1.08, 0.01);
+        near(
+            multiplier(&PointerConfig::example_trackball(), 50.0),
+            1.08,
+            0.01,
+        );
     }
 
     #[test]
     fn output_speed_at_175_matches_raw_accel() {
-        near(output_speed(&PointerConfig::gameball(), 175.0), 204.0, 1.0);
+        near(
+            output_speed(&PointerConfig::example_trackball(), 175.0),
+            204.0,
+            1.0,
+        );
     }
 
     fn slope(s: &PointerConfig, v: f64) -> f64 {
@@ -139,7 +147,7 @@ mod tests {
 
     #[test]
     fn gain_is_sens_below_offset_and_capped_past_the_knee() {
-        let s = PointerConfig::gameball();
+        let s = PointerConfig::example_trackball();
         near(slope(&s, 0.5), 0.12, 1e-6);
         near(slope(&s, 1.5), 0.12, 1e-6);
         near(slope(&s, 9.5), 1.2, 1e-6);
@@ -150,7 +158,7 @@ mod tests {
 
     #[test]
     fn curve_is_continuous_at_the_offset_and_knee() {
-        let s = PointerConfig::gameball();
+        let s = PointerConfig::example_trackball();
         near(
             output_speed(&s, 1.6 - 1e-9),
             output_speed(&s, 1.6 + 1e-9),

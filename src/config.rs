@@ -459,7 +459,7 @@ mod tests {
 
     fn base() -> DeviceConfig {
         DeviceConfig {
-            pointer: PointerConfig::gameball(),
+            pointer: PointerConfig::example_trackball(),
         }
     }
 
@@ -510,7 +510,7 @@ mod tests {
     #[test]
     fn axis_factors_default_to_one_and_round_trip() {
         let s = parse("mode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0").unwrap();
-        assert_eq!(s, PointerConfig::gameball());
+        assert_eq!(s, PointerConfig::example_trackball());
         assert!(s.to_table().get("sens_x").is_none());
         let s = parse("mode='linear'\nsens=1\naccel=0\noffset=0\nsens_y=1.5").unwrap();
         assert_eq!((s.sens_x, s.sens_y), (1.0, 1.5));
@@ -537,7 +537,7 @@ mod tests {
     #[test]
     fn angles_default_to_zero_and_round_trip() {
         assert!(
-            PointerConfig::gameball()
+            PointerConfig::example_trackball()
                 .to_table()
                 .get("angle_x")
                 .is_none()
@@ -573,7 +573,7 @@ mod tests {
     #[test]
     fn table_round_trip() {
         for s in [
-            PointerConfig::gameball(),
+            PointerConfig::example_trackball(),
             parse("mode='lut'\nsens=1\nstep=1.5\npoints=[0,1,3]").unwrap(),
         ] {
             assert_eq!(PointerConfig::from_table(&s.to_table()).unwrap(), s);

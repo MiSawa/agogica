@@ -75,8 +75,8 @@ mod tests {
         PointerTransform::from(&c)
     }
 
-    fn gameball() -> PointerTransform {
-        transform(PointerConfig::gameball())
+    fn example_trackball() -> PointerTransform {
+        transform(PointerConfig::example_trackball())
     }
 
     /// The first frame of `d`, which takes the longest interval.
@@ -104,7 +104,7 @@ mod tests {
 
     #[test]
     fn carry_keeps_slow_motion_totals() {
-        let (sx, sy) = total(&gameball(), (1, -1));
+        let (sx, sy) = total(&example_trackball(), (1, -1));
         assert!((sx - 120).abs() <= 1, "x total {sx}");
         assert!((sy + 120).abs() <= 1, "y total {sy}");
     }
@@ -248,14 +248,14 @@ mod tests {
     #[test]
     fn first_frame_uses_the_longest_interval() {
         assert_eq!(
-            Accelerator::default().frame(&gameball(), 123_456_789, 5, 0),
+            Accelerator::default().frame(&example_trackball(), 123_456_789, 5, 0),
             (1, 0)
         );
     }
 
     #[test]
     fn fast_frame_is_near_the_curve() {
-        let s = gameball();
+        let s = example_trackball();
         let mut a = Accelerator::default();
         a.frame(&s, 1_000_000, 1, 0);
         let (x, _) = a.frame(&s, 1_001_000, 50, 0);
@@ -264,7 +264,7 @@ mod tests {
 
     #[test]
     fn frames_closer_than_the_minimum_interval_stay_bounded() {
-        let s = gameball();
+        let s = example_trackball();
         let mut a = Accelerator::default();
         a.frame(&s, 1_000_000, 1, 0);
         let (x, y) = a.frame(&s, 1_000_020, 10, 10);
@@ -279,7 +279,7 @@ mod tests {
 
     #[test]
     fn long_idle_is_clamped() {
-        let s = gameball();
+        let s = example_trackball();
         let mut a = Accelerator::default();
         a.frame(&s, 1_000_000, 1, 0);
         let (x, _) = a.frame(&s, 11_000_000, 10, 0);
@@ -288,7 +288,7 @@ mod tests {
 
     #[test]
     fn frames_without_motion_do_not_touch_timing() {
-        let s = gameball();
+        let s = example_trackball();
         let mut a = Accelerator::default();
         a.frame(&s, 1_000_000, 1, 0);
         assert_eq!(a.frame(&s, 1_900_000, 0, 0), (0, 0));
