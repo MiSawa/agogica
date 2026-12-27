@@ -18,7 +18,7 @@ rustPlatform.buildRustPackage {
   cargoLock.lockFile = ../../Cargo.lock;
   nativeBuildInputs = [ installShellFiles ];
   postInstall = ''
-    substitute ${./completion.zsh} completion.zsh --replace-fail @agogica@ $out/bin/agogica
+    substitute src/completion.zsh completion.zsh --replace-fail @agogica@ $out/bin/agogica
     installShellCompletion --cmd agogica --zsh completion.zsh
   '';
   meta = {
