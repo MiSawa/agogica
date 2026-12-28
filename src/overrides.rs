@@ -161,9 +161,7 @@ pub fn assign(r: &Resolved, args: &[String]) -> Result<Resolved, String> {
             .ok_or_else(|| format!("{a:?}: expected pointer.KEY=VALUE or scroll.KEY=VALUE"))?;
         let key = tunable_key(k.trim())?;
         let v = value(v.trim()).map_err(|e| format!("{key}: {e}"))?;
-        if given.insert(key.to_string(), v).is_some() {
-            return Err(format!("{key}: given twice"));
-        }
+        given.insert(key.to_string(), v);
     }
     let mut changes = r.changes.clone();
     lay(&mut changes, r.settings.pointer.curve.mode(), given);
@@ -504,6 +502,7 @@ mod tests {
 
     #[test]
     fn try_rejects_bad_values() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         for bad in [
             &["pointer.sens=nan"][..],
             &["pointer.sens=-1"],
@@ -515,8 +514,6 @@ mod tests {
             &["pointer.step=1"],
             &["pointer.cap="],
             &["pointer.cap=inf"],
-            &["pointer.mode=lut", "pointer.mode=linear"],
-            &["pointer.sens=1", "pointer.sens=1"],
             &["pointer.sens=1\naccel = 2"],
             &["pointer.sens=1\n[pointer]"],
         ] {
