@@ -239,34 +239,45 @@ let
   # template that changed again under their keys, which a change of grabKeyboard leaves
   # without links: with another name, the old template is gone and its instances are only
   # stopped. The name of a device has no colon, so no other entry has this template.
-  template = name: dev: "agogica-${name}${lib.optionalString (dev.grabKeyboard or false) ":keys"}";
+  template = name: dev: "agogica-${name}${lib.optionalString dev.grabKeyboard ":keys"}";
   # A node that an instance serves is named with the entry, the side of the device that
   # it is, and the key of the instance: the node itself, or with grabKeyboard the device,
   # which is the same on both sides.
+  line =
+    name: dev: match: side:
+    let
+      key = if dev.grabKeyboard then "$env{.AGOGICA_DEVICE}" else "%k";
+    in
+    ''
+      ${node}, ${match}, ENV{AGOGICA_NAME}="${name}", ENV{AGOGICA_TEMPLATE}="${template name dev}", ENV{AGOGICA_SIDE}="${side}", ENV{AGOGICA_KEY}="${key}"
+    '';
   rule =
     name: dev:
     let
-      key = if dev.grabKeyboard then "$env{.AGOGICA_DEVICE}" else "%k";
-      line = is: side: ''
-        ${node}, ${is}, ${ofDevice dev}, ENV{AGOGICA_NAME}="${name}", ENV{AGOGICA_TEMPLATE}="${template name dev}", ENV{AGOGICA_SIDE}="${side}", ENV{AGOGICA_KEY}="${key}"
-      '';
+      of = is: line name dev "${is}, ${ofDevice dev}";
     in
-    line ''ENV{ID_INPUT_MOUSE}=="1"'' "pointer"
+    of ''ENV{ID_INPUT_MOUSE}=="1"'' "pointer"
     + lib.optionalString dev.grabKeyboard (
-      line ''ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1"'' "keys"
+      of ''ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1"'' "keys"
     );
+  # What `default` serves: a plugged mouse that no entry names, and that is neither a
+  # pointing stick nor a node with keys.
+  unnamed = ''ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}==""'';
   rules =
     lib.optionalString (lib.any (dev: dev.grabKeyboard) (lib.attrValues cfg.devices)) physical
     + lib.concatStrings (lib.mapAttrsToList rule cfg.devices)
-    + lib.optionalString (cfg.default != null) ''
-      ${node}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default", ENV{AGOGICA_TEMPLATE}="${template "default" cfg.default}", ENV{AGOGICA_SIDE}="pointer", ENV{AGOGICA_KEY}="%k"
-    ''
+    + lib.optionalString (cfg.default != null) (line "default" instances.default unnamed "pointer")
     # Each side wants the instance, which so starts when the last of them comes. A node
     # with a name and no key, as its device could not be told from another, is not served.
     + ''
       ${node}, ENV{AGOGICA_KEY}!="", SYMLINK+="agogica/$env{AGOGICA_NAME}/$env{AGOGICA_KEY}/$env{AGOGICA_SIDE}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="$env{AGOGICA_TEMPLATE}@$env{AGOGICA_KEY}.service"
     '';
-  instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { inherit (cfg) default; };
+  # `default` has no keyboard: it could only be found by a vendor and a product.
+  instances =
+    cfg.devices
+    // lib.optionalAttrs (cfg.default != null) {
+      default = cfg.default // { grabKeyboard = false; };
+    };
 
   # An instance serves the nodes that udev links under its name and its key. Of the
   # devices, it may open only these, /dev/uinput and what `DevicePolicy=closed` leaves
@@ -279,8 +290,7 @@ let
   service =
     name: dev:
     let
-      # `default` has no keyboard: it could only be found by a vendor and a product.
-      keyboard = dev.grabKeyboard or false;
+      keyboard = dev.grabKeyboard;
       link = side: "/dev/agogica/${name}/%i/${side}";
       # The key needs no escaping, and the name may have a -.
       unit = side: "${utils.escapeSystemdPath "/dev/agogica/${name}"}-%i-${side}.device";
