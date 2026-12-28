@@ -2,7 +2,13 @@
 name = "agogica"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.91"
 description = "Per-device acceleration curve, key bindings and scroll modes for Linux mice and trackballs"
+repository = "https://github.com/MiSawa/agogica"
+keywords = ["mouse", "trackball", "evdev", "uinput", "acceleration"]
+categories = ["command-line-utilities", "hardware-support", "os::linux-apis"]
+include = ["/src", "/README.md"]
+publish = false
 
 [dependencies]
 bpaf = { version = "0.9.29", features = ["autocomplete"] }
