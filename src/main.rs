@@ -39,6 +39,7 @@ enum Command {
     Daemon {
         name: String,
         node: String,
+        keyboard: Option<String>,
     },
 }
 
@@ -159,7 +160,15 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
 
     let name = device(dir);
     let node = positional::<String>("DEVNODE");
-    let daemon = construct!(Command::Daemon { name, node })
+    let keyboard = long("keyboard")
+        .help("the node of the keyboard that is part of the same device, to serve with it")
+        .argument::<String>("PATH")
+        .optional();
+    let daemon = construct!(Command::Daemon {
+        keyboard,
+        name,
+        node
+    })
         .to_options()
         .descr("serve one device (started by udev)")
         .command("daemon");
@@ -235,7 +244,7 @@ fn real_main(command: Command) -> Result<(), String> {
             let exe = std::env::current_exe().map_err(|e| format!("the path of agogica: {e}"))?;
             print(&completion(&exe)?)
         }
-        Command::Daemon { name, node } => daemon::run(&name, &node),
+        Command::Daemon { name, node, keyboard } => daemon::run(&name, &node, keyboard.as_deref()),
     }
 }
 
@@ -248,6 +257,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-28; remove this line once it has passed
     use super::*;
     use bpaf::ParseFailure;
 
@@ -282,6 +292,11 @@ mod tests {
             name: name(),
             speeds: speeds.to_vec(),
         };
+        let daemon = |keyboard: Option<&str>| Command::Daemon {
+            name: name(),
+            node: "/dev/input/event3".into(),
+            keyboard: keyboard.map(String::from),
+        };
         for (args, command) in [
             (&["list"][..], Command::List),
             (&["show", "mx-ergo"], show(None, false)),
@@ -314,12 +329,14 @@ mod tests {
                 },
             ),
             (&["completions", "zsh"], Command::Completions),
+            (&["daemon", "mx-ergo", "/dev/input/event3"], daemon(None)),
             (
-                &["daemon", "mx-ergo", "/dev/input/event3"],
-                Command::Daemon {
-                    name: name(),
-                    node: "/dev/input/event3".into(),
-                },
+                &["daemon", "mx-ergo", "/dev/input/event3", "--keyboard=k"],
+                daemon(Some("k")),
+            ),
+            (
+                &["daemon", "--keyboard=k", "mx-ergo", "/dev/input/event3"],
+                daemon(Some("k")),
             ),
         ] {
             assert_eq!(parse(args).unwrap(), command, "{args:?}");

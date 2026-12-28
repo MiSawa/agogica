@@ -53,8 +53,8 @@ struct Hold {
     travelled: f64,
 }
 
-/// What becomes of the keys on their way to the clone, and which mode they put in force.
-/// It is given each key event with its time, and not the device that sent it.
+/// What becomes of the keys on their way to the clones, and which mode they put in force.
+/// It is given each key event with its time, and not the node that sent it.
 #[derive(Default)]
 pub struct Keys {
     bindings: Bindings,
@@ -111,7 +111,8 @@ impl Keys {
         match (bound.unwrap_or(Binding::Key(key)), value) {
             (Binding::Key(to), 0) => self.release(to, out),
             (Binding::Key(to), 1) => self.press(to, out),
-            (Binding::Key(to), _) => out.push(key_event(to, value)),
+            // A repeat is of the key itself: what a binding sends is only pressed and released.
+            (Binding::Key(to), _) if bound.is_none() => out.push(key_event(to, value)),
             (Binding::Hold { mode, .. }, 1) => self.holds.push(Hold {
                 key,
                 mode,
@@ -182,6 +183,7 @@ impl Keys {
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-28; remove this line once it has passed
     use super::*;
 
     const LEFT: KeyCode = KeyCode::BTN_LEFT;
@@ -238,8 +240,9 @@ mod tests {
     fn a_key_bound_to_a_key_follows_it_and_the_others_pass() {
         let k = &mut keys();
         assert_eq!(key(k, SIDE, 1, 0), [(HOME, 1)]);
-        assert_eq!(key(k, SIDE, 2, 300), [(HOME, 2)]);
+        assert!(key(k, SIDE, 2, 300).is_empty());
         assert_eq!(key(k, LEFT, 1, 310), [(LEFT, 1)]);
+        assert_eq!(key(k, LEFT, 2, 315), [(LEFT, 2)]);
         assert_eq!(key(k, SIDE, 0, 320), [(HOME, 0)]);
         assert_eq!(key(k, LEFT, 0, 330), [(LEFT, 0)]);
         assert_eq!(k.mode(), None);

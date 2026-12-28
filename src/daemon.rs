@@ -1,18 +1,24 @@
 use crate::accel::{Accelerator, PointerTransform};
 use crate::config::{self, DeviceConfig};
-use crate::keys::{Binding, Bindings, Keys};
+use crate::keys::{Binding, Keys};
 use crate::scroll::{Mode, NOTCH, Scroll, ScrollTransform, WHEELS};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
-    AttributeSet, EventType, InputEvent, KeyCode, PropType, RelativeAxisCode, SynchronizationCode,
+    AttributeSet, AttributeSetRef, EventType, InputEvent, KeyCode, PropType, RelativeAxisCode,
+    SynchronizationCode,
 };
 use std::ffi::CString;
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::UNIX_EPOCH;
 
 const EVIOCSCLOCKID: libc::c_ulong = 0x4004_45a0;
+
+/// The nodes of a device, in the order they are held in: the one with the motion, which
+/// every device has, and that of its keyboard.
+const POINTER: usize = 0;
+const KEYBOARD: usize = 1;
 
 /// What a frame needs of the settings that a reload may change.
 struct Live {
@@ -29,9 +35,18 @@ impl From<&DeviceConfig> for Live {
     }
 }
 
-/// What becomes of one device's events on their way to the clone. It holds no file and
+/// The frame of one node in progress, up to its SYN_REPORT.
+#[derive(Default)]
+struct Partial {
+    events: Vec<InputEvent>,
+    /// After a drop: what is left of the frame that was cut is not whole.
+    cut: bool,
+}
+
+/// What becomes of one device's events on their way to the clones. It holds no file and
 /// reads no clock, so that it can be tested: `run` reads and writes for it, and the time
-/// is that of the events.
+/// is that of the events. The frames are put together by node, and the keys of both
+/// nodes go through the same bindings.
 #[derive(Default)]
 struct Core {
     acc: Accelerator,
@@ -42,10 +57,7 @@ struct Core {
     /// The codes of the wheel axes of the device whose high-resolution axis only the
     /// clone has, each with the code of that axis.
     add_hi_res: Vec<(u16, u16)>,
-    /// The frame in progress, up to its SYN_REPORT.
-    frame: Vec<InputEvent>,
-    /// After a drop: what is left of the frame that was cut is not whole.
-    cut: bool,
+    partial: [Partial; 2],
 }
 
 fn time_us(ev: &InputEvent) -> u64 {
@@ -54,23 +66,26 @@ fn time_us(ev: &InputEvent) -> u64 {
 }
 
 impl Core {
-    /// Takes what one read gave and returns the frames for the clone, each without its
-    /// SYN_REPORT. `key_state` reads which keys the device holds down.
+    /// Takes what one read of a node gave and returns the frames for the clones, each
+    /// without its SYN_REPORT. `key_state` reads which keys the nodes hold down.
     ///
     /// SYN_DROPPED says that the kernel threw events away. Reading the key state then
     /// also removes the key events that the kernel still has queued, so the state is
     /// newer than every key event read before it and older than every one read after:
-    /// the rest of this read is thrown away, the keys that changed unseen go through the
-    /// bindings as the others do, and the key events that follow count again at once.
-    /// The other events wait for the next SYN_REPORT when the read ended inside a frame,
-    /// which then has lost its beginning.
+    /// the rest of this read is thrown away, as are the keys of the other node's frame
+    /// in progress, the keys that changed unseen go through the bindings as the others
+    /// do, and the key events that follow count again at once. The other events wait for
+    /// the next SYN_REPORT when the read ended inside a frame, which then has lost its
+    /// beginning.
     fn feed(
         &mut self,
+        node: usize,
         live: &Live,
         events: impl IntoIterator<Item = InputEvent>,
         key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
     ) -> io::Result<Vec<Vec<InputEvent>>> {
         let mut out: Vec<Vec<InputEvent>> = Vec::new();
+        let is_key = |ev: &InputEvent| ev.event_type() == EventType::KEY;
         let is_report = |ev: &InputEvent| {
             ev.event_type() == EventType::SYNCHRONIZATION
                 && ev.code() == SynchronizationCode::SYN_REPORT.0
@@ -78,34 +93,39 @@ impl Core {
         let mut events = events.into_iter();
         while let Some(ev) = events.next() {
             if ev.event_type() != EventType::SYNCHRONIZATION {
-                if !self.cut || ev.event_type() == EventType::KEY {
-                    self.frame.push(ev);
+                // Of the keyboard's events, only the keys have a clone to go to.
+                if is_key(&ev) || (node == POINTER && !self.partial[node].cut) {
+                    self.partial[node].events.push(ev);
                 }
             } else if ev.code() == SynchronizationCode::SYN_DROPPED.0 {
-                self.frame.clear();
+                for partial in &mut self.partial {
+                    partial.events.retain(|waiting| !is_key(waiting));
+                }
+                self.partial[node].events.clear();
                 self.acc.reset_timing();
-                self.cut = !events.by_ref().last().is_some_and(|last| is_report(&last));
+                let whole = events.by_ref().last().is_some_and(|last| is_report(&last));
+                self.partial[node].cut = !whole;
                 let mut keys = Vec::new();
                 self.keys.sync(&key_state()?, time_us(&ev), &mut keys);
                 out.push(keys);
             } else if is_report(&ev) {
-                out.extend(self.end_frame(live, time_us(&ev)));
-                self.cut = false;
+                out.extend(self.end_frame(node, live, time_us(&ev)));
+                self.partial[node].cut = false;
             }
         }
         out.retain(|frame| !frame.is_empty());
         Ok(out)
     }
 
-    /// The frame as the clone gets it, and after it a frame that releases the keys that
-    /// it tapped. The keys go through the bindings first. The motion then goes to the
-    /// mode that is in force after them, or through the curve when none is, and comes
-    /// after the rest, which passes as it is. Every event is made anew, so that none
-    /// carries a time and the kernel stamps them all as it does the motion.
-    fn end_frame(&mut self, live: &Live, t_us: u64) -> [Vec<InputEvent>; 2] {
+    /// The frame of a node as the clones get it, and after it a frame that releases the
+    /// keys that it tapped. The keys go through the bindings first. The motion then goes
+    /// to the mode that is in force after them, or through the curve when none is, and
+    /// comes after the rest, which passes as it is. Every event is made anew, so that
+    /// none carries a time and the kernel stamps them all as it does the motion.
+    fn end_frame(&mut self, node: usize, live: &Live, t_us: u64) -> [Vec<InputEvent>; 2] {
         let (mut dx, mut dy) = (0i32, 0i32);
-        let mut out = Vec::with_capacity(self.frame.len() + 2);
-        for ev in self.frame.drain(..) {
+        let mut out = Vec::with_capacity(self.partial[node].events.len() + 2);
+        for ev in self.partial[node].events.drain(..) {
             let (ty, code, value) = (ev.event_type(), ev.code(), ev.value());
             if ty == EventType::KEY {
                 self.keys.key(KeyCode(code), value, t_us, &mut out);
@@ -164,24 +184,76 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
     rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
 }
 
-/// The clone has what the device has, and what the bindings add to it: the keys that
-/// they send and, with `wheels`, the wheel axes that a scroll mode sends. A device node
-/// cannot take a key or an axis later.
+/// What tells the nodes of one physical device from those of another of the same model.
+struct Origin<'a> {
+    /// Bus, vendor and product.
+    ids: [u16; 3],
+    phys: &'a str,
+    uniq: &'a str,
+}
+
+fn origin(dev: &RawDevice) -> Origin<'_> {
+    let id = dev.input_id();
+    Origin {
+        ids: [id.bus_type().0, id.vendor(), id.product()],
+        phys: dev.physical_path().unwrap_or(""),
+        uniq: dev.unique_name().unwrap_or(""),
+    }
+}
+
+/// Whether two nodes are of one physical device: of the same model, with the same serial
+/// number or Bluetooth address, and at the same port, which `phys` names before the
+/// number of the interface. A node without `phys`, as a uinput device is, is of none.
+fn same_device(a: &Origin, b: &Origin) -> bool {
+    fn port(phys: &str) -> &str {
+        let stem = phys.trim_end_matches(|c: char| c.is_ascii_digit());
+        stem.strip_suffix("/input").unwrap_or(phys)
+    }
+    let placed = !a.phys.is_empty() && !b.phys.is_empty();
+    a.ids == b.ids && a.uniq == b.uniq && placed && port(a.phys) == port(b.phys)
+}
+
+/// The node at `path` when it is of the same device as the pointer: the path is that of
+/// a keyboard of this model, of which more than one may be plugged.
+fn keyboard_of(pointer: &RawDevice, path: &str) -> Result<RawDevice, String> {
+    let dev = RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?;
+    if !same_device(&origin(pointer), &origin(&dev)) {
+        return Err(format!("{path} is not the keyboard side of this device"));
+    }
+    Ok(dev)
+}
+
+/// Makes the reads of a node return at once, and its events carry the monotonic clock:
+/// the times are only used for intervals, which it measures even when the wall clock is
+/// set, and those of two nodes are compared.
+fn set_up(dev: &RawDevice) -> Result<(), String> {
+    let fd = dev.as_raw_fd();
+    let clock: libc::c_int = libc::CLOCK_MONOTONIC;
+    if unsafe { libc::ioctl(fd, EVIOCSCLOCKID, &clock as *const libc::c_int) } < 0 {
+        return Err(format!("EVIOCSCLOCKID: {}", errno()));
+    }
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return Err(format!("O_NONBLOCK: {}", errno()));
+    }
+    Ok(())
+}
+
+/// The clone of the pointer has what the device has, and what the bindings add to it:
+/// `keys` are those of the device and those that the bindings send, and with `wheels`
+/// come the wheel axes that a scroll mode sends. A device node cannot take a key or an
+/// axis later.
 fn clone_of(
     dev: &RawDevice,
     name: &str,
-    bindings: &Bindings,
+    keys: &AttributeSetRef<KeyCode>,
     wheels: bool,
 ) -> io::Result<VirtualDevice> {
     let mut b = VirtualDevice::builder()?
         .name(name)
         .input_id(dev.input_id());
-    let mut keys: AttributeSet<KeyCode> = dev.supported_keys().into_iter().flatten().collect();
-    for key in bindings.values().filter_map(Binding::output) {
-        keys.insert(key);
-    }
     if keys.iter().next().is_some() {
-        b = b.with_keys(&keys)?;
+        b = b.with_keys(keys)?;
     }
     let axes = dev.supported_relative_axes().into_iter().flatten();
     let mut axes: AttributeSet<RelativeAxisCode> = axes.collect();
@@ -197,22 +269,63 @@ fn clone_of(
     b.with_properties(&props)?.build()
 }
 
-/// Grabs the device unless one of its keys is down: whoever read the press from the
-/// device would never read the release. The second look is for a press just before the
-/// grab; it also drops the key events queued until then, which the others have read.
-fn grab_if_idle(dev: &mut RawDevice) -> io::Result<bool> {
-    fn idle(dev: &RawDevice) -> io::Result<bool> {
-        Ok(dev.get_key_state()?.iter().next().is_none())
+/// The clone of the keyboard has its keys and nothing else: a lock key lights no LED.
+fn keyboard_clone_of(dev: &RawDevice, name: &str) -> io::Result<VirtualDevice> {
+    let keys = dev.supported_keys().unwrap_or_default();
+    let b = VirtualDevice::builder()?.name(name);
+    b.input_id(dev.input_id()).with_keys(keys)?.build()
+}
+
+/// Splits a frame between the clone of the pointer and that of the keyboard. A key goes
+/// to the pointer's when that has it, as it has the keys of its node and those that the
+/// bindings send, and to the keyboard's otherwise.
+fn route(frame: Vec<InputEvent>, pointer_keys: &AttributeSetRef<KeyCode>) -> [Vec<InputEvent>; 2] {
+    let of_pointer = |ev: &InputEvent| {
+        ev.event_type() != EventType::KEY || pointer_keys.contains(KeyCode(ev.code()))
+    };
+    let (pointer, keyboard) = frame.into_iter().partition(of_pointer);
+    [pointer, keyboard]
+}
+
+/// The keys that the nodes hold down.
+fn key_state(devs: &[RawDevice]) -> io::Result<AttributeSet<KeyCode>> {
+    let mut held = AttributeSet::new();
+    for dev in devs {
+        for key in dev.get_key_state()?.iter() {
+            held.insert(key);
+        }
     }
-    if !idle(dev)? {
+    Ok(held)
+}
+
+/// Grabs the nodes unless one of their keys is down: whoever read the press from the
+/// node would never read the release. The second look is for a press just before the
+/// grab; it also drops the key events queued until then, which the others have read.
+fn grab_if_idle(devs: &mut [RawDevice]) -> io::Result<bool> {
+    fn idle(devs: &[RawDevice]) -> io::Result<bool> {
+        Ok(key_state(devs)?.iter().next().is_none())
+    }
+    if !idle(devs)? {
         return Ok(false);
     }
-    dev.grab()?;
-    if !idle(dev)? {
-        dev.ungrab()?;
+    for dev in devs.iter_mut() {
+        dev.grab()?;
+    }
+    if !idle(devs)? {
+        for dev in devs.iter_mut() {
+            dev.ungrab()?;
+        }
         return Ok(false);
     }
     Ok(true)
+}
+
+fn pollin(fd: RawFd) -> libc::pollfd {
+    libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    }
 }
 
 /// Watches for /run/agogica to appear, as it does again after it was removed, and then
@@ -237,7 +350,7 @@ fn drain(fd: &OwnedFd) {
     while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
 }
 
-pub fn run(name: &str, path: &str) -> Result<(), String> {
+pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String> {
     // The watch comes before the first load, so that no override is written unseen.
     let inotify = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
     if inotify < 0 {
@@ -258,23 +371,27 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
 
     // RawDevice and not Device, which resyncs after SYN_DROPPED by itself and hides it:
     // the clone's keys could not be set right then.
-    let mut dev = RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?;
+    let dev = RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?;
     if !is_relative_pointer(&dev) {
         eprintln!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
     }
-    let fd = dev.as_raw_fd();
-    // The times are only used for the interval between two frames, which the monotonic
-    // clock measures even when the wall clock is set.
-    let clock: libc::c_int = libc::CLOCK_MONOTONIC;
-    if unsafe { libc::ioctl(fd, EVIOCSCLOCKID, &clock as *const libc::c_int) } < 0 {
-        return Err(format!("EVIOCSCLOCKID: {}", errno()));
+    // By node. A keyboard that is not there, or is not this device's, is no error: it
+    // may be plugged later, or belong to another device of the model.
+    let mut devs = vec![dev];
+    if let Some(path) = keyboard {
+        match keyboard_of(&devs[POINTER], path) {
+            Ok(dev) => devs.push(dev),
+            Err(why) => eprintln!("{why}, serving the pointer alone"),
+        }
     }
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(format!("O_NONBLOCK: {}", errno()));
+    for dev in &devs {
+        set_up(dev)?;
     }
-    // An error of the device: ENODEV is how its unplugging shows.
+    // The nodes, and after them the watch.
+    let mut fds: Vec<libc::pollfd> = devs.iter().map(|dev| pollin(dev.as_raw_fd())).collect();
+    fds.push(pollin(inotify.as_raw_fd()));
+    // An error of a node: ENODEV is how the unplugging of the device shows.
     let gone = |what: &str, e: io::Error| match e.raw_os_error() {
         Some(libc::ENODEV) => {
             eprintln!("device is gone, exiting");
@@ -282,35 +399,42 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
         }
         _ => Err(format!("{what}: {e}")),
     };
-    // Until the grab, others read the events from the device itself. The clone comes
+    // Until the grab, others read the events from the nodes themselves. The clones come
     // after it, so that a start that cannot grab shows no device.
     let mut waiting = false;
     loop {
-        match grab_if_idle(&mut dev) {
+        match grab_if_idle(&mut devs) {
             Ok(true) => break,
             Ok(false) => {}
-            Err(e) => return gone(&format!("grab {path}"), e),
+            Err(e) => return gone("grab", e),
         }
         if !waiting {
-            eprintln!("{path} has a key down, waiting for its release before grabbing");
+            eprintln!("a key of the device is down, waiting for its release before grabbing");
         }
         waiting = true;
-        let mut pollfd = libc::pollfd {
-            fd,
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        unsafe { libc::poll(&mut pollfd, 1, -1) };
-        if let Err(e) = dev.fetch_events().map(|events| events.count())
-            && e.kind() != io::ErrorKind::WouldBlock
-        {
-            return gone("read", e);
+        unsafe { libc::poll(fds.as_mut_ptr(), devs.len() as libc::nfds_t, -1) };
+        for dev in &mut devs {
+            if let Err(e) = dev.fetch_events().map(|events| events.count())
+                && e.kind() != io::ErrorKind::WouldBlock
+            {
+                return gone("read", e);
+            }
         }
     }
-    let mut clone = clone_of(&dev, &format!("agogica {name}"), &bindings, wheels)
-        .map_err(|e| format!("uinput: {e}"))?;
+    let own = devs[POINTER].supported_keys().into_iter().flatten();
+    let mut pointer_keys: AttributeSet<KeyCode> = own.collect();
+    for key in bindings.values().filter_map(Binding::output) {
+        pointer_keys.insert(key);
+    }
+    let clone = clone_of(&devs[POINTER], &format!("agogica {name}"), &pointer_keys, wheels);
+    let mut clones = vec![clone.map_err(|e| format!("uinput: {e}"))?];
+    if let (Some(dev), Some(path)) = (devs.get(KEYBOARD), keyboard) {
+        let clone = keyboard_clone_of(dev, &format!("agogica {name} keyboard"));
+        clones.push(clone.map_err(|e| format!("uinput: {e}"))?);
+        eprintln!("grabbed {path}, serving as \"agogica {name} keyboard\"");
+    }
     let has = |axis| {
-        let axes = dev.supported_relative_axes();
+        let axes = devs[POINTER].supported_relative_axes();
         axes.is_some_and(|axes| axes.contains(axis))
     };
     let lacking = WHEELS.iter().filter(|(_, high)| wheels && !has(*high));
@@ -326,26 +450,14 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
         ..Core::default()
     };
     loop {
-        let mut fds = [
-            libc::pollfd {
-                fd,
-                events: libc::POLLIN,
-                revents: 0,
-            },
-            libc::pollfd {
-                fd: inotify.as_raw_fd(),
-                events: libc::POLLIN,
-                revents: 0,
-            },
-        ];
-        if unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) } < 0 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
             let e = errno();
             if e.kind() == io::ErrorKind::Interrupted {
                 continue;
             }
             return Err(format!("poll: {e}"));
         }
-        if fds[1].revents != 0 {
+        if fds[devs.len()].revents != 0 {
             drain(&inotify);
             watch(&inotify);
             match config::resolve(name) {
@@ -364,31 +476,42 @@ pub fn run(name: &str, path: &str) -> Result<(), String> {
                 Err(e) => eprintln!("keeping current settings: {e}"),
             }
         }
-        if fds[0].revents & libc::POLLIN != 0 {
-            let events: Vec<InputEvent> = match dev.fetch_events() {
-                Ok(events) => events.collect(),
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                Err(e) => return gone("read", e),
-            };
-            let frames = match core.feed(&live, events, || dev.get_key_state()) {
-                Ok(frames) => frames,
-                Err(e) => return gone("key state", e),
-            };
-            for frame in frames {
-                clone
-                    .emit(&frame)
-                    .map_err(|e| format!("uinput write: {e}"))?;
+        // The keyboard first: a key counts before the motion that was read with it, as it
+        // does before the motion of its own frame.
+        for node in (0..devs.len()).rev() {
+            let revents = fds[node].revents;
+            if revents & libc::POLLIN != 0 {
+                let events: Vec<InputEvent> = match devs[node].fetch_events() {
+                    Ok(events) => events.collect(),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(e) => return gone("read", e),
+                };
+                let frames = match core.feed(node, &live, events, || key_state(&devs)) {
+                    Ok(frames) => frames,
+                    Err(e) => return gone("key state", e),
+                };
+                for frame in frames {
+                    // A clone gets its SYN_REPORT only with something before it.
+                    for (clone, events) in clones.iter_mut().zip(route(frame, &pointer_keys)) {
+                        if !events.is_empty() {
+                            clone.emit(&events).map_err(|e| format!("uinput write: {e}"))?;
+                        }
+                    }
+                }
+            } else if revents != 0 {
+                return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
             }
-        } else if fds[0].revents != 0 {
-            return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    // written without being run, 2026-12-28; remove this line once it has passed
     use super::*;
     use crate::curve::PointerConfig;
+    use crate::keys::Bindings;
+    use evdev::MiscCode;
 
     const SYN: (EventType, u16) = (
         EventType::SYNCHRONIZATION,
@@ -402,6 +525,9 @@ mod tests {
     const RIGHT: (EventType, u16) = (EventType::KEY, KeyCode::BTN_RIGHT.0);
     const MIDDLE: (EventType, u16) = (EventType::KEY, KeyCode::BTN_MIDDLE.0);
     const HOME: (EventType, u16) = (EventType::KEY, KeyCode::KEY_HOME.0);
+    const A: (EventType, u16) = (EventType::KEY, KeyCode::KEY_A.0);
+    const F1: (EventType, u16) = (EventType::KEY, KeyCode::KEY_F1.0);
+    const SCAN: (EventType, u16) = (EventType::MISC, MiscCode::MSC_SCAN.0);
     const X: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_X.0);
     const Y: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_Y.0);
     const WHEEL: (EventType, u16) = (EventType::RELATIVE, RelativeAxisCode::REL_WHEEL.0);
@@ -409,9 +535,23 @@ mod tests {
 
     type Event = ((EventType, u16), i32);
 
-    /// Feeds one read to a core that doubles the motion of the pointer, with `held` as
-    /// the device's keys, and gives the frames it returns.
+    fn plain(ev: &InputEvent) -> Event {
+        ((ev.event_type(), ev.code()), ev.value())
+    }
+
+    /// Feeds one read of the pointer's node, as `feed_node` does.
     fn feed(core: &mut Core, read: &[Event], held: &[KeyCode]) -> Vec<Vec<Event>> {
+        feed_node(core, POINTER, read, held)
+    }
+
+    /// Feeds one read of a node to a core that doubles the motion of the pointer, with
+    /// `held` as the keys of the nodes, and gives the frames it returns.
+    fn feed_node(
+        core: &mut Core,
+        node: usize,
+        read: &[Event],
+        held: &[KeyCode],
+    ) -> Vec<Vec<Event>> {
         let double = Live::from(&DeviceConfig {
             pointer: PointerConfig {
                 sens: 2.0,
@@ -424,19 +564,19 @@ mod tests {
             .iter()
             .map(|&((ty, code), value)| InputEvent::new_now(ty.0, code, value));
         let frames = core
-            .feed(&double, events, || Ok(held.iter().collect()))
+            .feed(node, &double, events, || Ok(held.iter().collect()))
             .unwrap();
-        let plain = |ev: &InputEvent| {
+        let timeless = |ev: &InputEvent| {
             assert_eq!(
                 *ev,
                 InputEvent::new(ev.event_type().0, ev.code(), ev.value()),
                 "carries a time"
             );
-            ((ev.event_type(), ev.code()), ev.value())
+            plain(ev)
         };
         frames
             .iter()
-            .map(|frame| frame.iter().map(&plain).collect())
+            .map(|frame| frame.iter().map(&timeless).collect())
             .collect()
     }
 
@@ -651,5 +791,105 @@ mod tests {
             feed(&mut core, &[(Y, 15), (SYN, 0)], &held),
             [[(WHEEL_HI, -120), (WHEEL, -1)]]
         );
+    }
+
+    #[test]
+    fn a_frame_of_the_keyboard_leaves_that_of_the_pointer_in_progress() {
+        let mut core = Core::default();
+        assert!(feed(&mut core, &[(X, 3)], &[]).is_empty());
+        // Of the keyboard's events, only the keys go on.
+        let read = [(SCAN, 4), (A, 1), (SYN, 0)];
+        assert_eq!(feed_node(&mut core, KEYBOARD, &read, &[]), [[(A, 1)]]);
+        assert_eq!(feed(&mut core, &[(SYN, 0)], &[]), [[(X, 6)]]);
+    }
+
+    #[test]
+    fn a_key_of_the_keyboard_holds_a_mode_for_the_motion_of_the_pointer() {
+        let hold = Binding::Hold {
+            mode: Mode::ScrollY,
+            tap: None,
+            tap_ms: Binding::TAP_MS,
+        };
+        let mut core = Core {
+            keys: Keys::new(Bindings::from([(KeyCode::KEY_F1, hold)])),
+            ..Core::default()
+        };
+        assert!(feed_node(&mut core, KEYBOARD, &[(F1, 1), (SYN, 0)], &[]).is_empty());
+        assert_eq!(
+            feed(&mut core, &[(Y, 15), (SYN, 0)], &[]),
+            [[(WHEEL_HI, -120), (WHEEL, -1)]]
+        );
+        // The keyboard repeats the key while it is held, which sends nothing either.
+        let read = [(F1, 2), (SYN, 0), (F1, 0), (SYN, 0)];
+        assert!(feed_node(&mut core, KEYBOARD, &read, &[]).is_empty());
+        assert_eq!(feed(&mut core, &[(Y, 15), (SYN, 0)], &[]), [[(Y, 30)]]);
+    }
+
+    #[test]
+    fn after_a_drop_on_one_node_the_keys_of_the_other_are_as_it_holds_them() {
+        let mut core = Core::default();
+        feed_node(&mut core, KEYBOARD, &[(A, 1), (SYN, 0)], &[]);
+        feed(&mut core, &[(LEFT, 1), (SYN, 0)], &[]);
+        // The state is that of both nodes: A is down on the keyboard, and stays.
+        assert_eq!(
+            feed(&mut core, &[(DROPPED, 0), (SYN, 0)], &[KeyCode::KEY_A]),
+            [[(LEFT, 0)]]
+        );
+        // A key in the keyboard's frame in progress is older than the state.
+        feed_node(&mut core, KEYBOARD, &[(F1, 1)], &[]);
+        assert!(feed(&mut core, &[(DROPPED, 0), (SYN, 0)], &[KeyCode::KEY_A]).is_empty());
+        assert!(feed_node(&mut core, KEYBOARD, &[(SYN, 0)], &[]).is_empty());
+        // A drop on the keyboard takes the state of both as well.
+        assert_eq!(
+            feed_node(&mut core, KEYBOARD, &[(DROPPED, 0)], &[KeyCode::BTN_LEFT]),
+            [[(A, 0), (LEFT, 1)]]
+        );
+    }
+
+    #[test]
+    fn a_key_goes_to_the_clone_of_the_pointer_when_that_has_it() {
+        let pointer_keys: AttributeSet<KeyCode> =
+            [KeyCode::BTN_LEFT, KeyCode::KEY_HOME].iter().collect();
+        let frame = [(A, 1), (X, 2), (HOME, 1), (LEFT, 0), (F1, 2)]
+            .map(|((ty, code), value)| InputEvent::new(ty.0, code, value));
+        let [pointer, keyboard] = route(frame.to_vec(), &pointer_keys);
+        assert_eq!(
+            pointer.iter().map(plain).collect::<Vec<_>>(),
+            [(X, 2), (HOME, 1), (LEFT, 0)]
+        );
+        assert_eq!(
+            keyboard.iter().map(plain).collect::<Vec<_>>(),
+            [(A, 1), (F1, 2)]
+        );
+        // A clone that gets nothing of a frame is given nothing to write.
+        let [pointer, keyboard] = route(frame[..1].to_vec(), &pointer_keys);
+        assert!(pointer.is_empty() && keyboard.len() == 1);
+    }
+
+    #[test]
+    fn nodes_are_of_one_device_by_their_ids_their_serial_and_their_port() {
+        let usb = |product, phys| Origin {
+            ids: [0x03, 0x1234, product],
+            phys,
+            uniq: "",
+        };
+        let mouse = usb(0x5678, "usb-0000:c0:00.0-1.2/input0");
+        assert!(same_device(&mouse, &usb(0x5678, "usb-0000:c0:00.0-1.2/input1")));
+        // The same model at another port, and another model at this one.
+        assert!(!same_device(&mouse, &usb(0x5678, "usb-0000:c0:00.0-1.3/input1")));
+        assert!(!same_device(&mouse, &usb(0x5679, "usb-0000:c0:00.0-1.2/input1")));
+        // The clones have the ids of their devices, and no phys.
+        assert!(!same_device(&mouse, &usb(0x5678, "")));
+        assert!(!same_device(&usb(0x5678, ""), &usb(0x5678, "")));
+        // Over Bluetooth, phys is the address of the host and uniq that of the device.
+        let bluetooth = |uniq| Origin {
+            ids: [0x05, 0x1234, 0x5678],
+            phys: "aa:bb:cc:dd:ee:ff",
+            uniq,
+        };
+        let trackball = bluetooth("11:22:33:44:55:66");
+        assert!(same_device(&trackball, &bluetooth("11:22:33:44:55:66")));
+        assert!(!same_device(&trackball, &bluetooth("11:22:33:44:55:67")));
+        assert!(!same_device(&trackball, &usb(0x5678, "aa:bb:cc:dd:ee:ff")));
     }
 }
