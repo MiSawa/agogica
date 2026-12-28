@@ -521,11 +521,19 @@ fn nests_without_limit(text: &str) -> bool {
     text.contains('{')
 }
 
+/// Why a settings file cannot be used, as it is shown. The reason quotes the file, which
+/// others may have written: on one short line and without control characters, it can
+/// neither write to a terminal nor forge a line of the journal.
+fn plain(why: &str) -> String {
+    let spaced = |c: char| if c.is_control() { ' ' } else { c };
+    why.chars().take(200).map(spaced).collect()
+}
+
 pub fn read_settings(path: &Path) -> Result<DeviceConfig, String> {
     read(path, true)
         .map_err(|e| e.to_string())
         .and_then(|table| DeviceConfig::from_table(&table))
-        .map_err(|e| format!("{}: {e}", path.display()))
+        .map_err(|e| format!("{}: {}", path.display(), plain(&e)))
 }
 
 /// The settings in force, the same for the daemon and for every command.
@@ -597,20 +605,11 @@ impl Resolved {
 fn resolved(base: DeviceConfig, file: Result<Option<Table>, String>) -> Resolved {
     let loaded =
         file.and_then(|file| Resolved::new(base.clone(), changes_of(file.unwrap_or_default())?));
-    loaded.unwrap_or_else(|why| {
-        // The reason quotes a file that others may have written: on one short line and
-        // without control characters, it can neither write to a terminal nor forge a
-        // line of the journal.
-        let why = why
-            .chars()
-            .take(200)
-            .map(|c| if c.is_control() { ' ' } else { c });
-        Resolved {
-            settings: base.clone(),
-            base,
-            changes: Table::new(),
-            ignored: Some(why.collect()),
-        }
+    loaded.unwrap_or_else(|why| Resolved {
+        settings: base.clone(),
+        base,
+        changes: Table::new(),
+        ignored: Some(plain(&why)),
     })
 }
 
@@ -1064,6 +1063,19 @@ mod tests {
             long.len() <= 200 && !long.contains(char::is_control),
             "{long}"
         );
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn the_error_of_a_settings_file_is_plain_text_after_its_path() {
+        let name = format!("agogica-plain-{}.toml", std::process::id());
+        let path = std::env::temp_dir().join(name);
+        fs::write(&path, "sens = \x1b[2J\n").unwrap();
+        let e = read_settings(&path);
+        fs::remove_file(&path).unwrap();
+        let e = e.unwrap_err();
+        let why = e.strip_prefix(&format!("{}: ", path.display())).unwrap();
+        assert!(why.contains("[2J") && !why.contains(char::is_control), "{e}");
     }
 
     // written without being run, 2026-12-28; remove this line once it has passed
