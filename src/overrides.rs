@@ -575,12 +575,9 @@ mod tests {
         );
         assert_eq!(with_override(&override_text(&r.changes)), r);
         assert_eq!(with_override("[scroll]\n[pointer]"), configured());
+        // The ranges are those of the settings file, which `config` tests.
         for bad in [
             "[scroll]\nstep = 0",
-            "[scroll]\nwindow = 0",
-            "[scroll]\nsnap_angle = 40",
-            "[scroll]\nidle_ms = 0.5",
-            "[scroll]\nbogus = 60",
             "[pointer]\nsens = 0.5\n[scroll]\nmode = 'lut'",
             "scroll = 1",
         ] {
@@ -678,10 +675,6 @@ mod tests {
         assert_eq!((scroll.snap_angle, scroll.release_angle), (15.0, 44.0));
         for bad in [
             &["scroll.step=0"][..],
-            &["scroll.window=0.5"],
-            &["scroll.release_angle=90"],
-            &["scroll.idle_ms=0.5"],
-            &["scroll.bogus=60"],
             &["scroll.=1"],
             &["buttons.BTN_SIDE=1"],
             &["scroll.step=30", "keys.BTN_SIDE=KEY_HOME"],

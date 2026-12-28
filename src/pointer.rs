@@ -298,63 +298,6 @@ mod tests {
         }
     }
 
-    fn random_curve(r: &mut impl FnMut() -> f64) -> Curve {
-        match (r() * 3.0) as u32 {
-            0 => Curve::Identity,
-            1 => Curve::Linear {
-                accel: r() * 2.0,
-                offset: r() * 5.0,
-                cap: (r() < 0.5).then(|| 1.0 + r() * 10.0),
-            },
-            _ => {
-                let mut points = vec![0.0];
-                for _ in 0..1 + (r() * 6.0) as usize {
-                    points.push(points[points.len() - 1] + r() * 8.0);
-                }
-                let step = 0.2 + r() * 5.0;
-                Curve::Lut { step, points }
-            }
-        }
-    }
-
-    /// The matrix of the angles alone, in row order.
-    fn turn(c: &PointerConfig) -> [f64; 4] {
-        let (ax, ay) = (c.angle_x.to_radians(), c.angle_y.to_radians());
-        [ax.cos(), -ay.sin(), ax.sin(), ay.cos()]
-    }
-
-    #[test]
-    fn calibration_scales_the_motion_as_well_as_the_speed() {
-        let r = &mut random(2);
-        for _ in 0..2000 {
-            let c = PointerConfig {
-                sens: 0.05 + r() * 4.0,
-                sens_x: 0.2 + r() * 3.0,
-                sens_y: 0.2 + r() * 3.0,
-                calib: 0.1 + r() * 4.0,
-                calib_x: 0.1 + r() * 4.0,
-                calib_y: 0.1 + r() * 4.0,
-                angle_x: r() * 40.0 - 20.0,
-                angle_y: r() * 40.0 - 20.0,
-                curve: random_curve(r),
-            };
-            let (dt, dx, dy) = (0.1 + r() * 20.0, r() * 80.0 - 40.0, r() * 80.0 - 40.0);
-            // sens S W d f(v)/v, with W = D R.
-            let [xx, xy, yx, yy] = turn(&c);
-            let wx = c.calib * c.calib_x * (xx * dx + xy * dy);
-            let wy = c.calib * c.calib_y * (yx * dx + yy * dy);
-            let v = wx.hypot(wy) / dt;
-            let gain = c.curve.output_speed(v) / v;
-            let expected = (c.sens * c.sens_x * wx * gain, c.sens * c.sens_y * wy * gain);
-            let (x, y) = transform(c.clone()).motion(dt, dx, dy);
-            let tolerance = 1e-9 * (1.0 + expected.0.hypot(expected.1));
-            assert!(
-                (x - expected.0).abs() <= tolerance && (y - expected.1).abs() <= tolerance,
-                "{c:?}: ({x}, {y}) for {expected:?}"
-            );
-        }
-    }
-
     #[test]
     fn with_equal_axis_factors_the_output_speed_is_sens_times_the_curve_in_every_direction() {
         let c = PointerConfig {

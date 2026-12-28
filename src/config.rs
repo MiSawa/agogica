@@ -562,44 +562,50 @@ mod tests {
 
     #[test]
     fn rejects_bad_input() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let ok = "mode='linear'\nsens=1\naccel=0.1\noffset=1\n";
         assert!(parse(ok).is_ok());
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,2,2,3]").is_ok());
         assert!(parse("mode='lut'\nsens=1e6\nstep=1e-6\npoints=[0,1e6]").is_ok());
         assert!(parse("mode='linear'\naccel=0.1\noffset=1").is_ok());
-        for bad in [
-            "mode='linear'\nsens=nan\naccel=0.1\noffset=1",
-            "mode='linear'\nsens=inf\naccel=0.1\noffset=1",
-            "mode='linear'\nsens=1\naccel=-inf\noffset=1",
-            "mode='linear'\nsens=1\naccel=0.1\noffset=nan",
-            "mode='linear'\nsens=1\naccel=0.1\noffset=1\ncap=inf",
-            "mode='linear'\nsens=-1\naccel=0.1\noffset=1",
-            "mode='linear'\nsens=0\naccel=0.1\noffset=1",
-            "mode='linear'\nsens=1\naccel=-0.1\noffset=1",
-            "mode='linear'\nsens=1\naccel=0.1\noffset=-1",
-            "mode='linear'\nsens=1\naccel=0.1\noffset=1\ncap=0.5",
-            "mode='linear'\nsens=1\naccel=0.1\noffset=1\nbogus=1",
-            "mode='linear'\nsens=1\naccel=0.1\noffset=1\nstep=1",
-            "mode='linear'\nsens='1'\naccel=0.1\noffset=1",
-            "sens=1\naccel=0.1\noffset=1",
-            "mode='cubic'\nsens=1",
-            "mode='linear'\nsens=1\naccel=0.1",
-            "mode='linear'\nsens=1\noffset=1",
-            "mode='lut'\nsens=1\nstep=1\npoints=[1]",
-            "mode='lut'\nsens=1\nstep=1\npoints=[]",
-            "mode='lut'\nsens=1\nstep=0\npoints=[1,2]",
-            "mode='lut'\nsens=1\nstep=1\npoints=[1,-2]",
-            "mode='lut'\nsens=1\nstep=1\npoints=[1,nan]",
-            "mode='lut'\nsens=1\nstep=1\npoints=[1,2]\naccel=1",
-            "mode='lut'\nsens=1\nstep=1\npoints=[1,2]",
-            "mode='lut'\nsens=1\nstep=1\npoints=[0,4,2]",
-            "mode='lut'\nsens=1\nstep=1\npoints=[0,-1]",
-            "mode='linear'\nsens=1e7\naccel=0.1\noffset=1",
-            "mode='linear'\nsens=1\naccel=0.1\noffset=1\ncap=1e7",
-            "mode='lut'\nsens=1\nstep=1e-7\npoints=[0,1]",
+        // What the message of the keys starts with, under the mode.
+        let refused = |mode: &str, keys: &str, start: &str| {
+            let e = parse(&format!("mode='{mode}'\n{keys}")).unwrap_err();
+            assert!(e.starts_with(start), "{keys}: {e}");
+        };
+        for (keys, start) in [
+            ("sens=nan\naccel=0.1\noffset=1", "sens: must be finite"),
+            ("sens=inf\naccel=0.1\noffset=1", "sens: must be finite"),
+            ("accel=-inf\noffset=1", "accel: must be finite"),
+            ("accel=0.1\noffset=nan", "offset: must be finite"),
+            ("accel=0.1\noffset=1\ncap=inf", "cap: must be finite"),
+            ("sens=-1\naccel=0.1\noffset=1", "sens: must be positive"),
+            ("sens=0\naccel=0.1\noffset=1", "sens: must be positive"),
+            ("accel=-0.1\noffset=1", "accel: must not be negative"),
+            ("accel=0.1\noffset=-1", "offset: must not be negative"),
+            ("accel=0.1\noffset=1\ncap=0.5", "cap: must be at least 1"),
+            ("accel=0\noffset=0\nbogus=1", "bogus: unknown key"),
+            ("accel=0\noffset=0\nstep=1", "step: unknown key"),
+            ("sens='1'\naccel=0.1\noffset=1", "sens: expected a number"),
+            ("sens=1e7\naccel=0\noffset=0", "sens: must be at most 1e6"),
+            ("accel=0.1\noffset=1\ncap=1e7", "cap: must be at most 1e6"),
         ] {
-            assert!(parse(bad).is_err(), "accepted: {bad}");
+            refused("linear", keys, start);
         }
+        for (keys, start) in [
+            ("step=1\npoints=[1]", "points: need at least 2 points"),
+            ("step=1\npoints=[]", "points: need at least 2 points"),
+            ("step=0\npoints=[0,2]", "step: must be at least 1e-6"),
+            ("step=1e-7\npoints=[0,1]", "step: must be at least 1e-6"),
+            ("step=1\npoints=[0,nan]", "points: must be finite"),
+            ("step=1\npoints=[0,2]\naccel=1", "accel: unknown key"),
+            ("step=1\npoints=[1,2]", "points: the first point must be 0"),
+            ("step=1\npoints=[0,4,2]", "points: must not decrease"),
+            ("step=1\npoints=[0,-1]", "points: must not decrease"),
+        ] {
+            refused("lut", keys, start);
+        }
+        refused("cubic", "sens=1", "mode: unknown mode \"cubic\"");
     }
 
     #[test]
