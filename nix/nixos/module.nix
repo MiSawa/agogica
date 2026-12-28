@@ -467,7 +467,8 @@ in
       // {
         # udev acts on SYSTEMD_WANTS when a device appears, so a device that is already
         # plugged in when a device entry is added would not get an instance. Replay the
-        # rules and start what they name.
+        # rules and start what they name. An instance of a name that a node has no more
+        # stops by itself, as its link goes.
         agogica-attach = lib.mkIf (instances != { }) {
           description = "Start agogica for pointers that are already present";
           wantedBy = [ "multi-user.target" ];
@@ -488,17 +489,9 @@ in
           script = ''
             udevadm trigger --action=change --subsystem-match=input --sysname-match='event*'
             udevadm settle
-            wanted=$(
-              for node in /dev/input/event*; do
-                udevadm info --query=property --property=SYSTEMD_WANTS --value "$node" || true
-              done | tr ' ' '\n' | grep -x 'agogica-.*@.*\.service' | sort -u
-            )
-            # An instance that no node names any more (a mouse moved to another entry) still
-            # holds the grab, so the one that is named now could not start.
-            active=$(systemctl list-units --plain --no-legend --state=active,activating 'agogica-*@*.service' | cut -d' ' -f1 | sort)
-            stale=$(comm -23 <(echo "$active") <(echo "$wanted"))
-            [ -z "$stale" ] || systemctl stop $stale || true
-            [ -z "$wanted" ] || systemctl start --no-block $wanted
+            for node in /dev/input/event*; do
+              udevadm info --query=property --property=SYSTEMD_WANTS --value "$node" || true
+            done | tr ' ' '\n' | grep -x 'agogica-.*@.*\.service' | sort -u | xargs -r systemctl start --no-block
           '';
         };
       };
