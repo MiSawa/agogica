@@ -57,7 +57,7 @@ impl From<&DeviceConfig> for Live {
     }
 }
 
-/// What becomes of one device's events on their way to the clones: `daemon::run` reads
+/// What becomes of one device's events on their way to the clones: `daemon::serve` reads
 /// and writes for it, and the time is that of the events. The keys of both nodes go
 /// through the same bindings.
 pub struct Core {
