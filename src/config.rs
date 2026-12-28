@@ -676,11 +676,18 @@ mod tests {
         }
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn table_round_trip() {
         for s in [
             PointerConfig::example_trackball(),
             parse("mode='lut'\nsens=1\nstep=1.5\npoints=[0,1,3]").unwrap(),
+            // Every key away from its default: one that the list of the keys lacked would
+            // come back as its default.
+            parse(
+                "mode='linear'\nsens=2\nsens_x=3\nsens_y=4\ncalib=5\ncalib_x=6\ncalib_y=7\nangle_x=8\nangle_y=9\naccel=1\noffset=2\ncap=3",
+            )
+            .unwrap(),
         ] {
             assert_eq!(PointerConfig::from_table(&written(&s)).unwrap(), s);
         }
