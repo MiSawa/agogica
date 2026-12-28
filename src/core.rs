@@ -9,7 +9,6 @@ use evdev::{
     AttributeSet, AttributeSetRef, EventType, InputEvent, KeyCode, RelativeAxisCode,
     SynchronizationCode,
 };
-use std::collections::VecDeque;
 use std::io;
 use std::time::UNIX_EPOCH;
 
@@ -59,18 +58,9 @@ impl From<&DeviceConfig> for Live {
     }
 }
 
-/// The frame of one node in progress, up to its SYN_REPORT.
-#[derive(Default)]
-struct Partial {
-    events: Vec<InputEvent>,
-    /// After a drop: what is left of the frame that was cut is not whole.
-    cut: bool,
-}
-
 /// What becomes of one device's events on their way to the clones. It holds no file and
 /// reads no clock, so that it can be tested: `daemon::run` reads and writes for it, and
-/// the time is that of the events. The frames are put together by node, and the keys of
-/// both nodes go through the same bindings.
+/// the time is that of the events. The keys of both nodes go through the same bindings.
 #[derive(Default)]
 pub struct Core {
     acc: Accelerator,
@@ -81,7 +71,6 @@ pub struct Core {
     /// The codes of the wheel axes of the device whose high-resolution axis only the
     /// clone has, each with the code of that axis.
     add_hi_res: Vec<(u16, u16)>,
-    partial: [Partial; 2],
 }
 
 fn time_us(ev: &InputEvent) -> u64 {
@@ -105,88 +94,67 @@ impl Core {
     /// clones, each without its SYN_REPORT. `key_state` reads which keys the nodes hold
     /// down.
     ///
-    /// The events count in the order of their times, which both nodes take from one
-    /// clock and which is one for the events of a frame, and at one time those of the
-    /// keyboard first: a key counts after the motion that came before it, whichever node
-    /// was read first, and before the motion of its own time, as it does before the
-    /// motion of its own frame.
+    /// The frames count in the order of their times, which both nodes take from one
+    /// clock, and at one time those of the keyboard first: a key counts after the motion
+    /// that came before it, whichever node was read first, and before the motion of its
+    /// own time, as it does before the motion of its own frame.
+    ///
+    /// A read is of whole frames, as the kernel gives a node's events up to a SYN_REPORT
+    /// and `daemon::run` reads until there are no more. What follows the last SYN_REPORT
+    /// is thrown away: the kernel ran over it between two reads, and says so next.
+    ///
+    /// SYN_DROPPED says that the kernel threw events away. The rest of that read is
+    /// thrown away too, and the keys are set by the state that is read after every frame
+    /// of this round has counted, which is newer than all of them: reading it also
+    /// removes the key events that the kernel still has queued. The keys that changed
+    /// unseen go through the bindings as the others do.
     pub fn feed(
         &mut self,
         live: &Live,
         reads: [Vec<InputEvent>; 2],
         key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
     ) -> io::Result<Vec<Vec<InputEvent>>> {
-        let mut out: Vec<Vec<InputEvent>> = Vec::new();
-        let mut reads = reads.map(VecDeque::from);
-        // `min_by_key` gives the first of two that are equal.
-        let oldest = |reads: &[VecDeque<InputEvent>; 2]| {
-            let nodes = [KEYBOARD, POINTER].into_iter();
-            let waiting = nodes.filter(|&node| !reads[node].is_empty());
-            waiting.min_by_key(|&node| reads[node].front().map(time_us))
+        let is_sync = |ev: &InputEvent, code: SynchronizationCode| {
+            ev.event_type() == EventType::SYNCHRONIZATION && ev.code() == code.0
         };
-        while let Some(node) = oldest(&reads) {
-            self.take(node, live, &mut reads, &key_state, &mut out)?;
+        // The time of the last drop, and the frames with their time and whether they are
+        // the pointer's.
+        let mut dropped: Option<u64> = None;
+        let mut frames = Vec::new();
+        for (node, mut read) in reads.into_iter().enumerate() {
+            let cut = read
+                .iter()
+                .position(|ev| is_sync(ev, SynchronizationCode::SYN_DROPPED));
+            if let Some(at) = cut {
+                dropped = dropped.max(Some(time_us(&read[at])));
+                read.truncate(at);
+            }
+            let mut events = Vec::new();
+            for ev in read {
+                if is_sync(&ev, SynchronizationCode::SYN_REPORT) {
+                    frames.push((time_us(&ev), node == POINTER, std::mem::take(&mut events)));
+                } else if ev.event_type() == EventType::KEY
+                    || (node == POINTER && ev.event_type() != EventType::SYNCHRONIZATION)
+                {
+                    // Of the keyboard's events, only the keys have a clone to go to.
+                    events.push(ev);
+                }
+            }
+        }
+        // The sort keeps the frames of a node in their order.
+        frames.sort_by_key(|frame| (frame.0, frame.1));
+        let mut out: Vec<Vec<InputEvent>> = Vec::new();
+        for (t_us, _, events) in frames {
+            out.extend(self.frame(live, t_us, events));
+        }
+        if let Some(t_us) = dropped {
+            self.acc.reset_timing();
+            let mut keys = Vec::new();
+            self.keys.sync(&key_state()?, t_us, &mut keys);
+            out.push(keys);
         }
         out.retain(|frame| !frame.is_empty());
         Ok(out)
-    }
-
-    /// Takes the first event that is left of the read of a node.
-    ///
-    /// SYN_DROPPED says that the kernel threw events away. Reading the key state then
-    /// also removes the key events that the kernel still has queued, so the state is
-    /// newer than every key event read before it and older than every one read after.
-    /// The rest of this read is thrown away. The whole frames that are read of the other
-    /// node count first, as they are older than the state, and the keys that are left
-    /// of its read and of its frame in progress are thrown away. The keys that changed
-    /// unseen then go through the bindings as the others do, and the key events that
-    /// follow count again at once. The other events wait for the next SYN_REPORT when
-    /// the read ended inside a frame, which then has lost its beginning.
-    fn take(
-        &mut self,
-        node: usize,
-        live: &Live,
-        reads: &mut [VecDeque<InputEvent>; 2],
-        key_state: &impl Fn() -> io::Result<AttributeSet<KeyCode>>,
-        out: &mut Vec<Vec<InputEvent>>,
-    ) -> io::Result<()> {
-        let is_key = |ev: &InputEvent| ev.event_type() == EventType::KEY;
-        let is_sync = |ev: &InputEvent| ev.event_type() == EventType::SYNCHRONIZATION;
-        let is_report =
-            |ev: &InputEvent| is_sync(ev) && ev.code() == SynchronizationCode::SYN_REPORT.0;
-        let Some(ev) = reads[node].pop_front() else {
-            return Ok(());
-        };
-        if !is_sync(&ev) {
-            // Of the keyboard's events, only the keys have a clone to go to.
-            if is_key(&ev) || (node == POINTER && !self.partial[node].cut) {
-                self.partial[node].events.push(ev);
-            }
-        } else if is_report(&ev) {
-            out.extend(self.end_frame(node, live, time_us(&ev)));
-            self.partial[node].cut = false;
-        } else if ev.code() == SynchronizationCode::SYN_DROPPED.0 {
-            self.partial[node].cut = !reads[node].back().is_some_and(is_report);
-            reads[node].clear();
-            let other = 1 - node;
-            let whole = reads[other]
-                .iter()
-                .rposition(is_sync)
-                .map_or(0, |last| last + 1);
-            for _ in 0..whole {
-                self.take(other, live, reads, key_state, out)?;
-            }
-            reads[other].retain(|read| !is_key(read));
-            for partial in &mut self.partial {
-                partial.events.retain(|waiting| !is_key(waiting));
-            }
-            self.partial[node].events.clear();
-            self.acc.reset_timing();
-            let mut keys = Vec::new();
-            self.keys.sync(&key_state()?, time_us(&ev), &mut keys);
-            out.push(keys);
-        }
-        Ok(())
     }
 
     /// Takes the settings as they were read again. When what a frame needs of them has
@@ -217,15 +185,20 @@ impl Core {
         }
     }
 
-    /// The frame of a node as the clones get it, and after it a frame that releases the
-    /// keys that it tapped. The keys go through the bindings first. The motion then goes
+    /// A frame as the clones get it, and after it a frame that releases the keys that it
+    /// tapped. The keys go through the bindings first. The motion then goes
     /// to the mode that is in force after them, or through the curve when none is, and
     /// comes after the rest, which passes as it is. Every event is made anew, so that
     /// none carries a time and the kernel stamps them all as it does the motion.
-    fn end_frame(&mut self, node: usize, live: &Live, t_us: u64) -> [Vec<InputEvent>; 2] {
+    fn frame(
+        &mut self,
+        live: &Live,
+        t_us: u64,
+        events: Vec<InputEvent>,
+    ) -> [Vec<InputEvent>; 2] {
         let (mut dx, mut dy) = (0i32, 0i32);
-        let mut out = Vec::with_capacity(self.partial[node].events.len() + 2);
-        for ev in self.partial[node].events.drain(..) {
+        let mut out = Vec::with_capacity(events.len() + 2);
+        for ev in events {
             let (ty, code, value) = (ev.event_type(), ev.code(), ev.value());
             if ty == EventType::KEY {
                 self.keys.key(KeyCode(code), value, t_us, &mut out);
@@ -379,6 +352,7 @@ mod tests {
             .collect()
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_frame_passes_with_its_motion_curved_and_no_times() {
         let mut core = Core::default();
@@ -388,8 +362,8 @@ mod tests {
             &[],
         );
         assert_eq!(frames, [[(LEFT, 1), (WHEEL, -1), (X, 6)]]);
-        // What a read ends in the middle of goes on in the next.
-        assert_eq!(feed(&mut core, &[(X, -1), (SYN, 0)], &[]), [[(X, -4)]]);
+        // What a read ends in the middle of is lost, and nothing else.
+        assert_eq!(feed(&mut core, &[(X, -1), (SYN, 0)], &[]), [[(X, -2)]]);
     }
 
     #[test]
@@ -429,22 +403,16 @@ mod tests {
         );
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
-    fn after_a_drop_the_next_keys_count_and_the_cut_frame_does_not() {
+    fn after_a_drop_the_rest_of_the_read_is_lost_and_the_next_read_counts() {
         let mut core = Core::default();
-        feed(&mut core, &[(DROPPED, 0)], &[]);
+        let read = [(DROPPED, 0), (X, 9), (LEFT, 1), (SYN, 0)];
+        assert!(feed(&mut core, &read, &[]).is_empty());
         assert_eq!(
-            feed(
-                &mut core,
-                &[(X, 5), (LEFT, 1), (SYN, 0), (X, 5), (SYN, 0)],
-                &[]
-            ),
-            [[(LEFT, 1)], [(X, 10)]]
+            feed(&mut core, &[(X, 5), (LEFT, 1), (SYN, 0)], &[]),
+            [[(LEFT, 1), (X, 10)]]
         );
-        assert_eq!(feed(&mut core, &[(DROPPED, 0)], &[]), [[(LEFT, 0)]]);
-        // A read that ends with its frame leaves the next frame whole.
-        assert!(feed(&mut core, &[(DROPPED, 0), (X, 9), (SYN, 0)], &[]).is_empty());
-        assert_eq!(feed(&mut core, &[(X, 5), (SYN, 0)], &[]), [[(X, 10)]]);
     }
 
     /// RIGHT sends HOME, and MIDDLE scrolls while it is held and taps itself.
@@ -579,7 +547,6 @@ mod tests {
     #[test]
     fn after_a_drop_the_keys_that_changed_go_through_the_bindings() {
         let mut core = bound();
-        // The read ends with its frame, so that the next frame is whole.
         let held = [KeyCode::BTN_RIGHT, KeyCode::BTN_MIDDLE];
         assert_eq!(
             feed(&mut core, &[(DROPPED, 0), (SYN, 0)], &held),
@@ -592,14 +559,12 @@ mod tests {
         );
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
-    fn a_frame_of_the_keyboard_leaves_that_of_the_pointer_in_progress() {
+    fn of_the_events_of_the_keyboard_only_the_keys_go_on() {
         let mut core = Core::default();
-        assert!(feed(&mut core, &[(X, 3)], &[]).is_empty());
-        // Of the keyboard's events, only the keys go on.
         let read = [(SCAN, 4), (A, 1), (SYN, 0)];
         assert_eq!(feed_node(&mut core, KEYBOARD, &read, &[]), [[(A, 1)]]);
-        assert_eq!(feed(&mut core, &[(SYN, 0)], &[]), [[(X, 6)]]);
     }
 
     #[test]
@@ -624,6 +589,7 @@ mod tests {
         assert_eq!(feed(&mut core, &[(Y, 15), (SYN, 0)], &[]), [[(Y, 30)]]);
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn after_a_drop_on_one_node_the_keys_of_the_other_are_as_it_holds_them() {
         let mut core = Core::default();
@@ -634,10 +600,6 @@ mod tests {
             feed(&mut core, &[(DROPPED, 0), (SYN, 0)], &[KeyCode::KEY_A]),
             [[(LEFT, 0)]]
         );
-        // A key in the keyboard's frame in progress is older than the state.
-        feed_node(&mut core, KEYBOARD, &[(F1, 1)], &[]);
-        assert!(feed(&mut core, &[(DROPPED, 0), (SYN, 0)], &[KeyCode::KEY_A]).is_empty());
-        assert!(feed_node(&mut core, KEYBOARD, &[(SYN, 0)], &[]).is_empty());
         // A drop on the keyboard takes the state of both as well.
         assert_eq!(
             feed_node(&mut core, KEYBOARD, &[(DROPPED, 0)], &[KeyCode::BTN_LEFT]),

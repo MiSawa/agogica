@@ -286,7 +286,8 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         }
         // Both nodes are read before an event of either counts, as the events count in the
         // order of their times, and each until it has no more: a read gives 32 events at
-        // most, and what it left behind may be older than what the other node gave.
+        // most, and what it left behind may be older than what the other node gave. The
+        // kernel has no more at the end of a frame, and `Core::feed` takes whole frames.
         let mut reads: [Vec<InputEvent>; 2] = Default::default();
         for (node, dev) in devs.iter_mut().enumerate() {
             let revents = fds[node].revents;
