@@ -121,7 +121,6 @@ assert refused "longer than 64" { devices.${lib.strings.replicate 65 "c"} = devi
 assert refused "may not start with -" { devices."-a" = device "0001" "0002"; };
 assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002");
   bindsTo == [ pointerUnit ]
@@ -137,7 +136,6 @@ assert lib.assertMsg (
   && given "AGOGICA_SIDE" rules == [ "pointer" ]
   && given "AGOGICA_KEY" rules == [ "%k" ]
 ) "a device without grabKeyboard is not served by its node alone";
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002" // { grabKeyboard = true; });
   bindsTo == [ pointerUnit ]
@@ -164,7 +162,6 @@ assert lib.assertMsg (
   && lib.length (given "[.]AGOGICA_DEVICE" rules) == 2
   && lib.all (key: !lib.hasInfix "." key) (given "[.]AGOGICA_DEVICE" rules)
 ) "a device with grabKeyboard is not served by its two nodes, under a key without a dot";
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   (unit "a-b" (device "0001" "0002")).bindsTo == [ "dev-agogica-a\\x2db-%i-pointer.device" ]
 ) "the unit of a link is not named with the name of the device escaped";

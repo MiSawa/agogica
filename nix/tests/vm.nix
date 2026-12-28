@@ -129,7 +129,6 @@ testers.runNixOSTest {
         return machine.succeed(f"{TOOLS} node '{name}'").strip()
 
 
-    # written without being run, 2026-12-28; remove this line once it has passed
     def key(mouse):
         """What udev names the instance of the mouse by, once it has: its node, or its device when its keyboard is served with it."""
         found = f"udevadm info --query=property --property=AGOGICA_KEY --value /dev/input/{node(mouse)}"
@@ -202,7 +201,6 @@ testers.runNixOSTest {
 
 
     with subtest("udev starts an instance for the mouse by its node, which does not run as root"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         assert unit == f"agogica-test@{mouse}.service", unit
         machine.succeed(f"test /dev/agogica/test/{mouse}/pointer -ef /dev/input/{mouse}")
         user = machine.succeed(f"ps -o user= -p {main_pid()}").strip()
@@ -469,7 +467,6 @@ testers.runNixOSTest {
         assert moved("move 100 0") == [[12, 0]]
 
     with subtest("the keys of a device's keyboard go through the bindings, and a second reader of the grabbed keyboard sees nothing"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         fake(f"{FIFO}.3", COMBO, "12ab", "5679", uniq="02:00:00:00:00:01", kind="combo")
         keyboard = f"{COMBO} Keyboard"
@@ -510,7 +507,6 @@ testers.runNixOSTest {
         assert machine.succeed(f"systemctl show -p ActiveState --value {absent}") == "inactive\n"
 
     with subtest("a change event of its nodes does not start an instance again"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         # agogica-attach sends one to every node.
         pids = main_pid(), main_pid(combo)
         machine.succeed("udevadm trigger --action=change --subsystem-match=input", "udevadm settle")
@@ -526,7 +522,6 @@ testers.runNixOSTest {
         machine.wait_until_fails(f"systemctl is-active {late}", timeout=SOON)
 
     with subtest("a second device of the model is served on its own, and a key of one holds no mode for the other"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         clone = node("agogica with-keys")
         pid = main_pid(combo)
         since = cursor()
@@ -549,7 +544,6 @@ testers.runNixOSTest {
             wait_keys(keyboard, [])
 
     with subtest("unplugging a device stops its instance, and leaves that of the other of the model"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         send("destroy", fifo=f"{FIFO}.4")
         machine.wait_until_fails(f"systemctl is-active {twin}", timeout=SOON)
         machine.wait_until_fails(f"test -e /sys/class/input/{other}", timeout=SOON)
