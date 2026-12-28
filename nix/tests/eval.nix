@@ -111,10 +111,11 @@ assert lib.assertMsg (
   !rule
   && !unit
   && !lib.hasInfix "--keyboard" ExecStart
-  && DeviceAllow == [
-    "/dev/input/%i rw"
-    "/dev/uinput rw"
-  ]
+  &&
+    DeviceAllow == [
+      "/dev/input/%i rw"
+      "/dev/uinput rw"
+    ]
 ) "a device without grabKeyboard has something of a keyboard";
 assert lib.assertMsg (
   with keyboard (device "0001" "0002" // { grabKeyboard = true; });

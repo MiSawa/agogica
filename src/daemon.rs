@@ -439,7 +439,12 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     for key in bindings.values().filter_map(Binding::output) {
         pointer_keys.insert(key);
     }
-    let clone = clone_of(&devs[POINTER], &format!("agogica {name}"), &pointer_keys, wheels);
+    let clone = clone_of(
+        &devs[POINTER],
+        &format!("agogica {name}"),
+        &pointer_keys,
+        wheels,
+    );
     let mut clones = vec![clone.map_err(|e| format!("uinput: {e}"))?];
     if let (Some(dev), Some(path)) = (devs.get(KEYBOARD), keyboard) {
         let clone = keyboard_clone_of(dev, &format!("agogica {name} keyboard"));
@@ -508,7 +513,9 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                     // A clone gets its SYN_REPORT only with something before it.
                     for (clone, events) in clones.iter_mut().zip(route(frame, &pointer_keys)) {
                         if !events.is_empty() {
-                            clone.emit(&events).map_err(|e| format!("uinput write: {e}"))?;
+                            clone
+                                .emit(&events)
+                                .map_err(|e| format!("uinput write: {e}"))?;
                         }
                     }
                 }
@@ -888,10 +895,19 @@ mod tests {
             uniq: "",
         };
         let mouse = usb(0x5678, "usb-0000:c0:00.0-1.2/input0");
-        assert!(same_device(&mouse, &usb(0x5678, "usb-0000:c0:00.0-1.2/input1")));
+        assert!(same_device(
+            &mouse,
+            &usb(0x5678, "usb-0000:c0:00.0-1.2/input1")
+        ));
         // The same model at another port, and another model at this one.
-        assert!(!same_device(&mouse, &usb(0x5678, "usb-0000:c0:00.0-1.3/input1")));
-        assert!(!same_device(&mouse, &usb(0x5679, "usb-0000:c0:00.0-1.2/input1")));
+        assert!(!same_device(
+            &mouse,
+            &usb(0x5678, "usb-0000:c0:00.0-1.3/input1")
+        ));
+        assert!(!same_device(
+            &mouse,
+            &usb(0x5679, "usb-0000:c0:00.0-1.2/input1")
+        ));
         // The clones have the ids of their devices, and no phys.
         assert!(!same_device(&mouse, &usb(0x5678, "")));
         assert!(!same_device(&usb(0x5678, ""), &usb(0x5678, "")));

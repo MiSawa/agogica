@@ -169,9 +169,9 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
         name,
         node
     })
-        .to_options()
-        .descr("serve one device (started by udev)")
-        .command("daemon");
+    .to_options()
+    .descr("serve one device (started by udev)")
+    .command("daemon");
 
     construct!([list, show, curve, try_, reset, check, completions, daemon])
         .to_options()
@@ -244,7 +244,11 @@ fn real_main(command: Command) -> Result<(), String> {
             let exe = std::env::current_exe().map_err(|e| format!("the path of agogica: {e}"))?;
             print(&completion(&exe)?)
         }
-        Command::Daemon { name, node, keyboard } => daemon::run(&name, &node, keyboard.as_deref()),
+        Command::Daemon {
+            name,
+            node,
+            keyboard,
+        } => daemon::run(&name, &node, keyboard.as_deref()),
     }
 }
 
