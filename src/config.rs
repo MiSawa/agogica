@@ -504,7 +504,19 @@ fn read(path: &Path, follow: bool) -> io::Result<Table> {
             "larger than {MAX_FILE_LEN} bytes"
         )));
     }
+    if !follow && nests_without_limit(&text) {
+        return Err(io::Error::other("`{` is not allowed in temporary changes"));
+    }
     text.parse().map_err(io::Error::other)
+}
+
+/// Whether parsing the text may use up the stack. The parser stops at 80 levels of arrays
+/// and inline tables and at 80 keys in a dotted key, but each inline table starts a dotted
+/// key anew: 70 of them with 70 keys each are 4900 tables in one another, in 10 KB. Without
+/// an inline table, the deepest is a table header with a dotted key and an array under it,
+/// 240 levels. No temporary change needs one, and `try` writes none.
+fn nests_without_limit(text: &str) -> bool {
+    text.contains('{')
 }
 
 pub fn read_settings(path: &Path) -> Result<DeviceConfig, String> {
@@ -934,6 +946,7 @@ mod tests {
         }
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn only_a_small_regular_file_is_read() {
         let dir = std::env::temp_dir().join(format!("agogica-read-{}", std::process::id()));
@@ -947,6 +960,7 @@ mod tests {
         )
         .unwrap();
         std::os::unix::fs::symlink(at("good"), at("link")).unwrap();
+        fs::write(at("inline"), "[pointer]\nsens = { a = 1 }\n").unwrap();
         let fifo = std::ffi::CString::new(at("fifo").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         let results = [
@@ -958,9 +972,12 @@ mod tests {
             read(&at("huge"), false).is_err(),
             read(&dir, false).is_err(),
             read(&at("none"), false).is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+            // An inline table only where others cannot place the file.
+            read(&at("inline"), true).is_ok(),
+            read(&at("inline"), false).is_err(),
         ];
         fs::remove_dir_all(&dir).unwrap();
-        assert_eq!(results, [true; 7]);
+        assert_eq!(results, [true; 9]);
     }
 
     fn configured() -> Resolved {
@@ -1045,6 +1062,17 @@ mod tests {
             long.len() <= 200 && !long.contains(char::is_control),
             "{long}"
         );
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn inline_tables_are_found_before_the_parser_meets_them() {
+        // Not parsed here: it would end the test run as it would end the daemon.
+        let open = format!("{} = {{ ", ["a"; 70].join(".")).repeat(70);
+        assert!(nests_without_limit(&format!("{open}a = 1{}", " }".repeat(70))));
+        // What `try` writes has none, also with the points of a curve.
+        let r = assign(&configured(), &args(&LUT)).unwrap();
+        assert!(!nests_without_limit(&override_text(&r.changes)));
     }
 
     #[test]
