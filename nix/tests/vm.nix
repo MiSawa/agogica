@@ -412,7 +412,6 @@ testers.runNixOSTest {
                 assert state == ([272] * second, [272] * second), (before, between, first, second, state)
 
     with subtest("a button held while the instance starts is released for a reader that was there before"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         machine.succeed(f"systemctl stop {unit}")
         reader = watching(MOUSE, "/tmp/watch")
         send("btn 1")
@@ -456,7 +455,6 @@ testers.runNixOSTest {
         assert moved("move 100 0") == [[12, 0]]
 
     with subtest("a keyboard of the same model at another port is left alone, and the mouse is served"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         fake(f"{FIFO}.3", STRAY, "12ab", "5678", phys="fake-2/input1", kind="keyboard")
         # Its node starts the instance again, which finds that the keyboard is not its own.
@@ -474,7 +472,6 @@ testers.runNixOSTest {
         machine.wait_until_fails("test -e /dev/agogica/test/keys", timeout=SOON)
 
     with subtest("the keyboard of the mouse is grabbed when it is plugged after the mouse, and its keys go through the bindings"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         fake(f"{FIFO}.4", KEYS, "12ab", "5678", phys="fake-1/input1", kind="keyboard")
         logged(since, unit, 'serving as "agogica test keyboard"')

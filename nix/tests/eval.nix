@@ -105,7 +105,6 @@ assert refused "longer than 64" { devices.${lib.strings.replicate 65 "c"} = devi
 assert refused "may not start with -" { devices."-a" = device "0001" "0002"; };
 assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with keyboard (device "0001" "0002");
   !rule

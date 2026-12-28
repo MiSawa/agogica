@@ -528,7 +528,6 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
 
 #[cfg(test)]
 mod tests {
-    // written without being run, 2026-12-28; remove this line once it has passed
     use super::*;
     use crate::curve::PointerConfig;
     use crate::keys::Bindings;
