@@ -361,7 +361,6 @@ mod tests {
         assert_eq!(feed(&mut core, &[(X, -1), (SYN, 0)], &[]), [[(X, -4)]]);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_frame_split_over_two_reads_counts_once_whole() {
         let mut core = Core::default();
@@ -411,7 +410,6 @@ mod tests {
         );
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn after_a_drop_the_rest_of_the_read_is_lost_and_the_next_read_counts() {
         let mut core = Core::default();
@@ -567,7 +565,6 @@ mod tests {
         );
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn of_the_events_of_the_keyboard_only_the_keys_go_on() {
         let mut core = Core::default();
@@ -597,7 +594,6 @@ mod tests {
         assert_eq!(feed(&mut core, &[(Y, 15), (SYN, 0)], &[]), [[(Y, 30)]]);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn after_a_drop_on_one_node_the_keys_of_the_other_are_as_it_holds_them() {
         let mut core = Core::default();
@@ -668,7 +664,6 @@ mod tests {
         );
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn the_frames_of_a_node_whose_times_go_back_count_in_their_order() {
         let mut core = Core::default();
@@ -688,7 +683,6 @@ mod tests {
         assert_eq!(feed_round(&mut core, reads, &[]), [[(A, 1)], [(A, 0)]]);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn drops_on_both_nodes_in_one_round_set_the_keys_once() {
         let mut core = Core::default();
