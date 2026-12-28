@@ -8,6 +8,7 @@ use evdev::{
     AttributeSet, AttributeSetRef, EventType, InputEvent, KeyCode, PropType, RelativeAxisCode,
     SynchronizationCode,
 };
+use std::collections::VecDeque;
 use std::ffi::CString;
 use std::fmt;
 use std::io::{self, Write};
@@ -67,51 +68,70 @@ fn time_us(ev: &InputEvent) -> u64 {
 }
 
 impl Core {
-    /// Takes what one read of a node gave and returns the frames for the clones, each
-    /// without its SYN_REPORT. `key_state` reads which keys the nodes hold down.
+    /// Takes what one round of reads gave of each node and returns the frames for the
+    /// clones, each without its SYN_REPORT. `key_state` reads which keys the nodes hold
+    /// down.
+    ///
+    /// The frames count in the order of the times of their SYN_REPORT, which both nodes
+    /// take from one clock, and at one time that of the keyboard first: a key counts
+    /// after the motion that came before it, whichever node was read first, and before
+    /// the motion of its own time, as it does before the motion of its own frame. What
+    /// a read ends in the middle of waits for the rest of its frame.
     ///
     /// SYN_DROPPED says that the kernel threw events away. Reading the key state then
     /// also removes the key events that the kernel still has queued, so the state is
     /// newer than every key event read before it and older than every one read after:
-    /// the rest of this read is thrown away, as are the keys of the other node's frame
-    /// in progress, the keys that changed unseen go through the bindings as the others
-    /// do, and the key events that follow count again at once. The other events wait for
-    /// the next SYN_REPORT when the read ended inside a frame, which then has lost its
-    /// beginning.
+    /// the rest of this read is thrown away, as are the keys of the other node's read
+    /// and of its frame in progress, the keys that changed unseen go through the bindings
+    /// as the others do, and the key events that follow count again at once. The other
+    /// events wait for the next SYN_REPORT when the read ended inside a frame, which then
+    /// has lost its beginning.
     fn feed(
         &mut self,
-        node: usize,
         live: &Live,
-        events: impl IntoIterator<Item = InputEvent>,
+        reads: [Vec<InputEvent>; 2],
         key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
     ) -> io::Result<Vec<Vec<InputEvent>>> {
         let mut out: Vec<Vec<InputEvent>> = Vec::new();
         let is_key = |ev: &InputEvent| ev.event_type() == EventType::KEY;
-        let is_report = |ev: &InputEvent| {
-            ev.event_type() == EventType::SYNCHRONIZATION
-                && ev.code() == SynchronizationCode::SYN_REPORT.0
-        };
-        let mut events = events.into_iter();
-        while let Some(ev) = events.next() {
-            if ev.event_type() != EventType::SYNCHRONIZATION {
-                // Of the keyboard's events, only the keys have a clone to go to.
-                if is_key(&ev) || (node == POINTER && !self.partial[node].cut) {
-                    self.partial[node].events.push(ev);
+        let is_sync = |ev: &InputEvent| ev.event_type() == EventType::SYNCHRONIZATION;
+        let is_report =
+            |ev: &InputEvent| is_sync(ev) && ev.code() == SynchronizationCode::SYN_REPORT.0;
+        let mut reads = reads.map(VecDeque::from);
+        while reads.iter().any(|read| !read.is_empty()) {
+            // A read without an end of a frame comes last: what is left of it only waits.
+            let end = |node: usize| {
+                let sync = reads[node].iter().find(|&ev| is_sync(ev));
+                sync.map_or(u64::MAX, time_us)
+            };
+            let pointer_first = reads[KEYBOARD].is_empty() || end(POINTER) < end(KEYBOARD);
+            let node = if pointer_first { POINTER } else { KEYBOARD };
+            // Up to the end of one frame.
+            while let Some(ev) = reads[node].pop_front() {
+                if !is_sync(&ev) {
+                    // Of the keyboard's events, only the keys have a clone to go to.
+                    if is_key(&ev) || (node == POINTER && !self.partial[node].cut) {
+                        self.partial[node].events.push(ev);
+                    }
+                    continue;
                 }
-            } else if ev.code() == SynchronizationCode::SYN_DROPPED.0 {
-                for partial in &mut self.partial {
-                    partial.events.retain(|waiting| !is_key(waiting));
+                if ev.code() == SynchronizationCode::SYN_DROPPED.0 {
+                    for partial in &mut self.partial {
+                        partial.events.retain(|waiting| !is_key(waiting));
+                    }
+                    reads[1 - node].retain(|read| !is_key(read));
+                    self.partial[node].events.clear();
+                    self.acc.reset_timing();
+                    let last = reads[node].drain(..).last();
+                    self.partial[node].cut = !last.is_some_and(|last| is_report(&last));
+                    let mut keys = Vec::new();
+                    self.keys.sync(&key_state()?, time_us(&ev), &mut keys);
+                    out.push(keys);
+                } else if is_report(&ev) {
+                    out.extend(self.end_frame(node, live, time_us(&ev)));
+                    self.partial[node].cut = false;
                 }
-                self.partial[node].events.clear();
-                self.acc.reset_timing();
-                let whole = events.by_ref().last().is_some_and(|last| is_report(&last));
-                self.partial[node].cut = !whole;
-                let mut keys = Vec::new();
-                self.keys.sync(&key_state()?, time_us(&ev), &mut keys);
-                out.push(keys);
-            } else if is_report(&ev) {
-                out.extend(self.end_frame(node, live, time_us(&ev)));
-                self.partial[node].cut = false;
+                break;
             }
         }
         out.retain(|frame| !frame.is_empty());
@@ -451,32 +471,33 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                 Err(e) => log(format_args!("keeping current settings: {e}")),
             }
         }
-        // The keyboard first: a key counts before the motion that was read with it, as it
-        // does before the motion of its own frame.
-        for node in (0..devs.len()).rev() {
+        // Both nodes are read before a frame of either counts, as the frames count in the
+        // order of their times.
+        let mut reads: [Vec<InputEvent>; 2] = Default::default();
+        for (node, dev) in devs.iter_mut().enumerate() {
             let revents = fds[node].revents;
             if revents & libc::POLLIN != 0 {
-                let events: Vec<InputEvent> = match devs[node].fetch_events() {
-                    Ok(events) => events.collect(),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                match dev.fetch_events() {
+                    Ok(events) => reads[node] = events.collect(),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     Err(e) => return gone("read", e),
-                };
-                let frames = match core.feed(node, &live, events, || key_state(&devs)) {
-                    Ok(frames) => frames,
-                    Err(e) => return gone("key state", e),
-                };
-                for frame in frames {
-                    // A clone gets its SYN_REPORT only with something before it.
-                    for (clone, events) in clones.iter_mut().zip(route(frame, &pointer_keys)) {
-                        if !events.is_empty() {
-                            clone
-                                .emit(&events)
-                                .map_err(|e| format!("uinput write: {e}"))?;
-                        }
-                    }
                 }
             } else if revents != 0 {
                 return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
+            }
+        }
+        let frames = match core.feed(&live, reads, || key_state(&devs)) {
+            Ok(frames) => frames,
+            Err(e) => return gone("key state", e),
+        };
+        for frame in frames {
+            // A clone gets its SYN_REPORT only with something before it.
+            for (clone, events) in clones.iter_mut().zip(route(frame, &pointer_keys)) {
+                if !events.is_empty() {
+                    clone
+                        .emit(&events)
+                        .map_err(|e| format!("uinput write: {e}"))?;
+                }
             }
         }
     }
@@ -520,12 +541,28 @@ mod tests {
         feed_node(core, POINTER, read, held)
     }
 
-    /// Feeds one read of a node to a core that doubles the motion of the pointer, with
-    /// `held` as the keys of the nodes, and gives the frames it returns.
+    /// Feeds one read of a node, with `held` as the keys of the nodes, and gives the
+    /// frames it returns.
     fn feed_node(
         core: &mut Core,
         node: usize,
         read: &[Event],
+        held: &[KeyCode],
+    ) -> Vec<Vec<Event>> {
+        // With a time, as the kernel's events have.
+        let events = read
+            .iter()
+            .map(|&((ty, code), value)| InputEvent::new_now(ty.0, code, value));
+        let mut reads: [Vec<InputEvent>; 2] = Default::default();
+        reads[node] = events.collect();
+        feed_round(core, reads, held)
+    }
+
+    /// Feeds what one round read of each node to a core that doubles the motion of the
+    /// pointer.
+    fn feed_round(
+        core: &mut Core,
+        reads: [Vec<InputEvent>; 2],
         held: &[KeyCode],
     ) -> Vec<Vec<Event>> {
         let double = Live::from(&DeviceConfig {
@@ -535,12 +572,8 @@ mod tests {
             },
             ..DeviceConfig::DEFAULT
         });
-        // With a time, as the kernel's events have.
-        let events = read
-            .iter()
-            .map(|&((ty, code), value)| InputEvent::new_now(ty.0, code, value));
         let frames = core
-            .feed(node, &double, events, || Ok(held.iter().collect()))
+            .feed(&double, reads, || Ok(held.iter().collect()))
             .unwrap();
         let timeless = |ev: &InputEvent| {
             assert_eq!(
@@ -819,6 +852,53 @@ mod tests {
         assert_eq!(
             feed_node(&mut core, KEYBOARD, &[(DROPPED, 0)], &[KeyCode::BTN_LEFT]),
             [[(A, 0), (LEFT, 1)]]
+        );
+    }
+
+    /// An event of the kernel, with its time.
+    fn at(t_ms: libc::suseconds_t, ((ty, code), value): Event) -> InputEvent {
+        InputEvent::from(libc::input_event {
+            time: libc::timeval {
+                tv_sec: 0,
+                tv_usec: t_ms * 1000,
+            },
+            type_: ty.0,
+            code,
+            value,
+        })
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn the_frames_of_two_nodes_count_in_the_order_of_their_times() {
+        let hold = Binding::Hold {
+            mode: Mode::ScrollY,
+            tap: Some(KeyCode::KEY_HOME),
+            tap_ms: Binding::TAP_MS,
+        };
+        let mut core = Core {
+            keys: Keys::new(Bindings::from([(KeyCode::KEY_F1, hold)])),
+            ..Core::default()
+        };
+        // Five frames of 4 counts down, a millisecond apart.
+        let motion = |from: libc::suseconds_t| -> Vec<InputEvent> {
+            let frame = |t_ms| [at(t_ms, (Y, 4)), at(t_ms, (SYN, 0))];
+            (from..from + 5).flat_map(frame).collect()
+        };
+        let key = |t_ms, value| vec![at(t_ms, (F1, value)), at(t_ms, (SYN, 0))];
+        assert!(feed_round(&mut core, [vec![], key(0, 1)], &[]).is_empty());
+        // The key is let go after the motion, all of which scrolls: more than a notch,
+        // after which the key does not tap.
+        let mut scrolled = vec![vec![(WHEEL_HI, -32)]; 5];
+        scrolled[3].push((WHEEL, -1));
+        assert_eq!(feed_round(&mut core, [motion(1), key(6, 0)], &[]), scrolled);
+        // The key is pressed after the motion, which is the pointer's.
+        assert_eq!(feed_round(&mut core, [motion(11), key(16, 1)], &[]), vec![vec![(Y, 8)]; 5]);
+        // At one time, the key counts first: it is let go without motion, and taps.
+        let moved = vec![at(20, (Y, 4)), at(20, (SYN, 0))];
+        assert_eq!(
+            feed_round(&mut core, [moved, key(20, 0)], &[]),
+            [[(HOME, 1)], [(HOME, 0)], [(Y, 8)]]
         );
     }
 
