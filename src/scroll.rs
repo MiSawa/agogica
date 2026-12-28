@@ -84,14 +84,14 @@ impl ScrollConfig {
     };
 }
 
-/// A snap mode counts the motion for the direction in steps of this part of `window`,
-/// each axis by itself. A jitter of one count that cancels itself does not make a step
-/// while the step is more than a count, which is for a window above 16: fine enough
+/// A snap mode counts the motion for the direction in quanta, each axis by itself, and
+/// this many of them are a `window`. A jitter of one count that cancels itself makes no
+/// quantum while that is more than a count, which is for a window above 16: fine enough
 /// for the angles, and 1.875 counts at the default window.
 const QUANTA_IN_WINDOW: f64 = 16.0;
-/// The part of `window` that a snap mode without an axis of its own waits for before
-/// it decides: a quarter, which is half a notch at the defaults.
-const DECIDED_AFTER: f64 = 0.25;
+/// The quanta that a snap mode without an axis of its own waits for before it decides:
+/// a quarter of the window, which is half a notch at the defaults.
+const DECIDED_AFTER: u64 = 4;
 
 /// What a frame needs of a `ScrollConfig`, worked out once, so that a frame costs no tan.
 #[derive(Debug, Clone, PartialEq)]
@@ -99,11 +99,8 @@ pub struct ScrollTransform {
     /// The high-resolution units that one calibrated count makes.
     units: f64,
     idle_us: u64,
-    window: f64,
-    /// The step in which a snap mode counts the motion for the direction.
+    /// The calibrated counts in one quantum of a snap mode.
     quantum: f64,
-    /// The path after which a snap mode without an axis of its own decides.
-    decided_after: f64,
     /// The tangents of `snap_angle` and `release_angle`: the motion across an axis for
     /// one along it.
     snap: f64,
@@ -115,9 +112,7 @@ impl From<&ScrollConfig> for ScrollTransform {
         ScrollTransform {
             units: f64::from(NOTCH) / c.step,
             idle_us: u64::from(c.idle_ms) * 1000,
-            window: c.window,
             quantum: c.window / QUANTA_IN_WINDOW,
-            decided_after: c.window * DECIDED_AFTER,
             snap: c.snap_angle.to_radians().tan(),
             release: c.release_angle.to_radians().tan(),
         }
@@ -155,28 +150,30 @@ enum Sent {
     Free,
 }
 
-/// What a snap mode knows of the direction of the motion since it started.
+/// What a snap mode knows of the direction of the motion since it started. It counts in
+/// quanta and not in counts, so that it means the same after `window` was changed.
 #[derive(Debug)]
 struct Snap {
     sent: Sent,
-    /// How far the motion went along each axis, in counts, where what is further back
-    /// than `window` has faded.
+    /// How far the motion went along each axis, in quanta, where what is further back
+    /// than a window has faded.
     sums: [f64; 2],
-    /// The motion of each axis that does not make a step of the sums yet.
+    /// The motion of each axis that does not make a quantum yet, in calibrated counts.
     part: [f64; 2],
-    /// The path since the start, in the steps of the sums.
-    travel: f64,
+    /// The path since the start, in quanta.
+    travel: u64,
 }
 
 impl Snap {
     /// On `home` when the mode has one, as after a long way along it, so that the first
     /// motion alone cannot release it.
-    fn start(window: f64, home: Option<usize>) -> Snap {
+    fn start(home: Option<usize>) -> Snap {
+        let window = QUANTA_IN_WINDOW;
         Snap {
             sent: home.map_or(Sent::Undecided, Sent::Only),
             sums: [0, 1].map(|i: usize| if home == Some(i) { window } else { 0.0 }),
             part: [0.0; 2],
-            travel: 0.0,
+            travel: 0,
         }
     }
 
@@ -192,14 +189,15 @@ impl Snap {
     ) -> ([bool; 2], f64) {
         let moved = [0, 1].map(|i: usize| {
             self.part[i] += u[i];
-            let whole = (self.part[i] / t.quantum).trunc() * t.quantum;
-            self.part[i] -= whole;
-            whole.abs()
+            let quanta = (self.part[i] / t.quantum).trunc();
+            self.part[i] -= quanta * t.quantum;
+            quanta.abs()
         });
         let travel = moved[0] + moved[1];
-        let fade = (-travel / t.window).exp();
+        let fade = (-travel / QUANTA_IN_WINDOW).exp();
         self.sums = [0, 1].map(|i: usize| self.sums[i] * fade + moved[i]);
-        self.travel += travel;
+        // A path that is longer than the count holds is as long as it holds.
+        self.travel = self.travel.saturating_add(travel as u64);
         // Level sums tell no direction, as before the first step of either: then the
         // axis with more to send leads, so that a start along an axis scrolls at once.
         let level = self.sums[0] == self.sums[1];
@@ -211,7 +209,7 @@ impl Snap {
         let limit = |axis: usize, tan: f64| tan * self.sums[axis];
         let to = home.unwrap_or(lead);
         self.sent = match self.sent {
-            Sent::Undecided if self.travel < t.decided_after => Sent::Undecided,
+            Sent::Undecided if self.travel < DECIDED_AFTER => Sent::Undecided,
             Sent::Undecided if across(lead) > limit(lead, t.release) => Sent::Free,
             Sent::Undecided => Sent::Only(lead),
             Sent::Only(axis) if across(axis) > limit(axis, t.release) => Sent::Free,
@@ -267,7 +265,7 @@ impl Scroll {
         let (home, snaps) = mode.axis();
         let (sent, fade) = if snaps {
             let waiting = [0, 1].map(|i: usize| (self.rest[i] + moved[i]).abs());
-            let snap = self.snap.get_or_insert_with(|| Snap::start(t.window, home));
+            let snap = self.snap.get_or_insert_with(|| Snap::start(home));
             let (sent, fade) = snap.frame(t, home, [ux, uy], waiting);
             (sent, Some(fade))
         } else {
@@ -722,8 +720,9 @@ mod tests {
                 for (t_ms, u) in motions.into_iter().cycle().take(1000).enumerate() {
                     let events = send(&mut s, &c, mode, t_ms as u64, u);
                     assert!(events.len() <= 4, "{events:?}");
+                    // Still there: nothing had to start again for being no number.
                     let snap = s.snap.as_ref().unwrap();
-                    let numbers = [s.rest, snap.sums, snap.part, [snap.travel; 2]];
+                    let numbers = [s.rest, snap.sums, snap.part];
                     let finite = numbers.as_flattened().iter().all(|x| x.is_finite());
                     assert!(finite, "{s:?}");
                 }
