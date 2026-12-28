@@ -85,8 +85,7 @@ testers.runNixOSTest {
   #
   # Nothing waits a length of time for the daemon. What it does is waited for in its
   # journal, after a cursor taken before the cause; what a mouse sends, with a mark that
-  # `collect` sends after it. The 0.3 s before each command of `collect` are no such wait,
-  # but the time between two reports, which the curve reads as slow (tools.py).
+  # `collect` sends after it.
   # written without being run, 2026-12-28; remove this line once it has passed
   testScript = ''
     import json
@@ -177,9 +176,9 @@ testers.runNixOSTest {
             """Presses and releases a key of the keyboard in one write: after 250 ms between the two, the kernel repeats the key."""
             machine.succeed(f"printf 'key {usage}\\nkey\\n' > {self.fifo}")
 
-        def collect(self, *cmds, virt=None):
+        def collect(self, *cmds):
             """What readers of the mouse ("phys") and of its clone ("out") see of the commands."""
-            words = " ".join(f"'{w}'" for w in (self.fifo, self.phys, virt or self.virt, *cmds))
+            words = " ".join(f"'{w}'" for w in (self.fifo, self.phys, self.virt, *cmds))
             return json.loads(machine.succeed(f"{TOOLS} collect {words}"))
 
         def moved(self, *cmds):
@@ -278,6 +277,10 @@ testers.runNixOSTest {
         other.served(since, "default")
         r = other.collect("move 100 0")
         assert r["out"]["frames"] == [[50, 0]] and r["phys"]["frames"] == [], r
+        # And nothing else does: not the mouse of the entry, and no clone.
+        machine.succeed("udevadm settle")
+        units = machine.succeed("systemctl list-units --plain --no-legend --state=active 'agogica-default@*'")
+        assert [line.split()[0] for line in units.splitlines()] == [other.unit], units
 
     with subtest("a held button of a snap mode scrolls on its axis only while the motion is mostly along it"):
         # 30 counts down are two notches, and the 3 sideways would be 24 units.
@@ -287,7 +290,9 @@ testers.runNixOSTest {
     with subtest("without an instance, a reader of the mouse sees its frames"):
         # The control for the reader of a grabbed mouse.
         machine.succeed(f"systemctl stop {other.unit}")
-        r = other.collect("move 5 5", virt=other.phys)
+        # Its own clone, as nothing stands between it and a reader.
+        other.virt = other.phys
+        r = other.collect("move 5 5")
         assert r["phys"]["frames"] == [[5, 5]], r
         other.unplug()
 
