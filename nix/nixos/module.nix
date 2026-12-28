@@ -98,7 +98,7 @@ let
           counts for little. A larger window is slower to snap and to release. Unset is 30.
         '';
         snap_angle = number ''
-          Degrees from an axis, from 0.000001 to less than `release_angle`: keep moving
+          Degrees from an axis, more than 0 and less than `release_angle`: keep moving
           at less than this angle from an axis, and a snap mode that was released goes
           back to one axis (its own, for `scroll_snap_x` and `scroll_snap_y`). Unset is 15.
         '';
