@@ -393,6 +393,31 @@ mod tests {
     }
 
     #[test]
+    fn two_frames_count_as_no_less_than_a_tenth_of_a_ms_apart_and_no_more_than_100() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        // The multiplier is 1 + the speed in counts/ms.
+        let s = transform(PointerConfig::linear(1.0, 1.0, 0.0, None));
+        // What `dx` counts become `after_us` after a frame at one second.
+        let frame = |after_us: i64, dx: i32| {
+            let mut a = Accelerator::default();
+            a.frame(&s, 1_000_000, 1, 0);
+            a.carry = (0.0, 0.0);
+            a.frame(&s, (1_000_000 + after_us) as u64, dx, 0).0
+        };
+        // 0.1 ms apart, a count is 10 counts/ms, and so it is closer than that, at the
+        // same time, and when the time goes back.
+        for after_us in [100, 99, 1, 0, -1, -1_000_000] {
+            assert_eq!(frame(after_us, 1), 11, "{after_us}");
+        }
+        assert_eq!(frame(200, 1), 6);
+        // 100 ms apart, 100 counts are 1 count/ms, and so they are further apart.
+        for after_us in [100_000, 100_001, 10_000_000] {
+            assert_eq!(frame(after_us, 100), 200, "{after_us}");
+        }
+        assert_eq!(frame(50_000, 100), 300);
+    }
+
+    #[test]
     fn long_idle_is_clamped() {
         let s = example_trackball();
         let mut a = Accelerator::default();

@@ -507,6 +507,31 @@ mod tests {
     }
 
     #[test]
+    fn a_mode_scrolls_by_the_motion_as_the_pointer_turns_and_calibrates_it() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let pointer = PointerConfig {
+            calib: 2.0,
+            angle_x: 90.0,
+            angle_y: 90.0,
+            ..PointerConfig::DEFAULT
+        };
+        let settings = DeviceConfig {
+            pointer,
+            keys: Bindings::from([(KeyCode::BTN_MIDDLE, Binding::Toggle(Mode::ScrollY))]),
+            ..DeviceConfig::DEFAULT
+        };
+        let mut core = Core::new(&settings, &caps(&[], &[]), &caps(&[], &[]));
+        // 15 counts to the right are turned downwards and count double: two notches.
+        let read = [(MIDDLE, 1), (X, 15), (SYN, 0)];
+        assert_eq!(
+            feed(&mut core, &read, &[]),
+            [[(WHEEL_HI, -240), (WHEEL, -2)]]
+        );
+        // Those downwards are turned to the left, which scroll_y drops.
+        assert!(feed(&mut core, &[(Y, 15), (SYN, 0)], &[]).is_empty());
+    }
+
+    #[test]
     fn a_tap_is_pressed_in_one_frame_and_released_in_the_next() {
         let mut core = bound();
         let read = [(MIDDLE, 1), (SYN, 0), (MIDDLE, 0), (LEFT, 1), (SYN, 0)];

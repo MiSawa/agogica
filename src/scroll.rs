@@ -799,6 +799,22 @@ mod tests {
     }
 
     #[test]
+    fn the_axis_that_a_mode_of_the_other_releases_sends_what_it_held_back_downwards() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let mut run = Run::new(Mode::ScrollSnapX);
+        assert_eq!(run.repeat(20, (1.0, 0.0)), [160, 0]);
+        let (frames, units) = run.until(Sent::Free, (0.0, 1.0));
+        // Downwards, more than the 8 units of the last frame and less than those of all.
+        assert!(
+            -8 * frames < units[1] && units[1] < -8,
+            "{units:?} in {frames}"
+        );
+        assert_eq!(units[0], 0);
+        // From then on as the motion comes.
+        assert_eq!(run.feed((0.0, 1.0)), [0, -8]);
+    }
+
+    #[test]
     fn extreme_windows_angles_and_motions_leave_numbers() {
         let huge = f64::from(i32::MAX) * 1e12;
         let motions = [(huge, -huge), (-huge, huge), (1.0, 1.0), (huge, huge)];

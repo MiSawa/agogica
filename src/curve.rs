@@ -143,9 +143,12 @@ mod tests {
 
     #[test]
     fn zero_accel_is_the_identity_times_sens() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         for s in [
             PointerConfig::linear(1.0, 0.0, 0.0, None),
             PointerConfig::linear(1.0, 0.0, 1.0, Some(2.0)),
+            // The least cap, with which the gain has nowhere to rise to.
+            PointerConfig::linear(1.0, 0.0, 1.0, Some(1.0)),
         ] {
             for v in [0.01, 1.0, 50.0, 500.0] {
                 near(output_speed(&s, v), v, 1e-9);
