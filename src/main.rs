@@ -2,6 +2,7 @@ mod config;
 mod curve;
 mod daemon;
 mod keys;
+mod overrides;
 mod pointer;
 mod scroll;
 mod show;
@@ -193,8 +194,8 @@ fn print(text: &str) -> Result<(), String> {
 }
 
 /// The settings in force, with a warning when temporary changes are passed over.
-fn resolve(name: &str) -> Result<config::Resolved, String> {
-    let resolved = config::resolve(name)?;
+fn resolve(name: &str) -> Result<overrides::Resolved, String> {
+    let resolved = overrides::resolve(name)?;
     if let Some(why) = &resolved.ignored {
         eprintln!(
             "agogica: ignoring invalid temporary changes (`agogica reset {name}` removes them): {why}"
@@ -231,15 +232,15 @@ fn real_main(command: Command) -> Result<(), String> {
         }
         Command::Try { name, assignments } => {
             let current = resolve(&name)?;
-            let next = config::assign(&current, &assignments)?;
-            config::write_override(&name, &next.changes)?;
+            let next = overrides::assign(&current, &assignments)?;
+            overrides::write_override(&name, &next.changes)?;
             print(&show::changes(&current.settings, &next.settings))
         }
-        Command::Reset { name, keys } if keys.is_empty() => config::remove_override(&name),
+        Command::Reset { name, keys } if keys.is_empty() => overrides::remove_override(&name),
         Command::Reset { name, keys } => {
             let current = resolve(&name)?;
-            let next = config::unassign(&current, &keys)?;
-            config::write_override(&name, &next.changes)?;
+            let next = overrides::unassign(&current, &keys)?;
+            overrides::write_override(&name, &next.changes)?;
             print(&show::changes(&current.settings, &next.settings))
         }
         Command::Check { file } => config::read_settings(&file).map(drop),

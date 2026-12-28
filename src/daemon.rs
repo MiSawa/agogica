@@ -1,5 +1,6 @@
-use crate::config::{self, DeviceConfig};
+use crate::config::DeviceConfig;
 use crate::keys::{Binding, Keys};
+use crate::overrides;
 use crate::pointer::{Accelerator, PointerTransform};
 use crate::scroll::{Mode, NOTCH, Scroll, ScrollTransform, WHEELS};
 use evdev::raw_stream::RawDevice;
@@ -375,7 +376,7 @@ fn watch(inotify: &OwnedFd) -> bool {
         | libc::IN_MOVED_FROM
         | libc::IN_MOVED_TO
         | libc::IN_ATTRIB;
-    add(config::RUN_DIR, changed)
+    add(overrides::RUN_DIR, changed)
 }
 
 fn drain(fd: &OwnedFd) {
@@ -391,9 +392,9 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     }
     let inotify = unsafe { OwnedFd::from_raw_fd(inotify) };
     if !watch(&inotify) {
-        log!("cannot watch {} yet: {}", config::RUN_DIR, errno());
+        log!("cannot watch {} yet: {}", overrides::RUN_DIR, errno());
     }
-    let mut current = config::resolve(name)?;
+    let mut current = overrides::resolve(name)?;
     if let Some(why) = &current.ignored {
         log!("temporary changes ignored: {why}");
     }
@@ -522,7 +523,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         }
         if reload_at.is_some_and(|at| at <= Instant::now()) {
             reload_at = None;
-            match config::resolve(name) {
+            match overrides::resolve(name) {
                 Ok(next) => {
                     if next.ignored != current.ignored
                         && let Some(why) = &next.ignored

@@ -1,4 +1,5 @@
-use crate::config::{self, DeviceConfig, Resolved, TUNABLE};
+use crate::config::{self, DeviceConfig, TUNABLE};
+use crate::overrides::Resolved;
 use crate::pointer::PointerConfig;
 use toml::{Table, Value};
 
@@ -154,7 +155,7 @@ mod tests {
 
     /// The temporary changes that an override with this text holds.
     fn changes_of(file: &str) -> Table {
-        config::changes_of(file.parse().unwrap()).unwrap()
+        crate::overrides::changes_of(file.parse().unwrap()).unwrap()
     }
 
     /// The example settings with the temporary changes of this override.
