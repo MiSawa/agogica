@@ -681,14 +681,15 @@ mod tests {
         assert_eq!(released(2.0), (frames, units));
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn extreme_windows_angles_and_motions_leave_numbers() {
         let huge = f64::from(i32::MAX) * 1e12;
         let motions = [(huge, -huge), (-huge, huge), (1.0, 1.0), (huge, huge)];
         for (window, snap_angle, release_angle) in [
             (1.0, 1e-9, 2e-9),
-            (1.0, 44.999999, 89.999999),
-            (1e6, 1e-9, 89.999999),
+            (1.0, 44.999998, 44.999999),
+            (1e6, 1e-9, 44.999999),
             (1e6, 15.0, 35.0),
         ] {
             let c = ScrollConfig {

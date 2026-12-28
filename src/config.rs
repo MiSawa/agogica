@@ -276,17 +276,14 @@ impl ScrollConfig {
         let window = take(t, "window", Some(Self::DEFAULT.window))?;
         ensure(window >= 1.0, "window", "must be at least 1")?;
         let snap_angle = take(t, "snap_angle", Some(Self::DEFAULT.snap_angle))?;
-        // Below 45 degrees, so that a direction is within it of one axis only.
-        ensure(
-            snap_angle > 0.0 && snap_angle < 45.0,
-            "snap_angle",
-            "must be more than 0 and less than 45 degrees",
-        )?;
+        ensure(snap_angle > 0.0, "snap_angle", "must be more than 0 degrees")?;
         let release_angle = take(t, "release_angle", Some(Self::DEFAULT.release_angle))?;
+        // Below 45 degrees: a steady diagonal is no further than that from the axis it is
+        // nearer to, and would never release it.
         ensure(
-            snap_angle < release_angle && release_angle < 90.0,
+            snap_angle < release_angle && release_angle < 45.0,
             "release_angle",
-            "must be more than snap_angle and less than 90 degrees",
+            "must be more than snap_angle and less than 45 degrees",
         )?;
         let idle_ms = match t.remove("idle_ms") {
             Some(v) => whole(&v, "idle_ms", 1..=MAX_IDLE_MS)?,
@@ -1272,6 +1269,7 @@ mod tests {
         DeviceConfig::from_table(&s.parse().unwrap())
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn scroll_has_defaults_and_ranges() {
         let default = ScrollConfig {
@@ -1293,7 +1291,7 @@ mod tests {
             "window = 1",
             "window = 1e6",
             "snap_angle = 1e-9\nrelease_angle = 2e-9",
-            "snap_angle = 44.9\nrelease_angle = 89.9",
+            "snap_angle = 44.8\nrelease_angle = 44.9",
             "snap_angle = 34.9",
             "release_angle = 15.1",
         ] {
@@ -1303,8 +1301,8 @@ mod tests {
             assert_eq!(flat.len(), ok.lines().count(), "{ok}");
         }
         let whole = "scroll.idle_ms: must be a whole number from 1 to 60000";
-        let snap = "scroll.snap_angle: must be more than 0 and less than 45 degrees";
-        let release = "scroll.release_angle: must be more than snap_angle and less than 90 degrees";
+        let snap = "scroll.snap_angle: must be more than 0 degrees";
+        let release = "scroll.release_angle: must be more than snap_angle and less than 45 degrees";
         for (bad, message) in [
             ("step = 0.009", "scroll.step: must be at least 0.01"),
             ("step = 0", "scroll.step: must be at least 0.01"),
@@ -1322,7 +1320,8 @@ mod tests {
             ("window = inf", "scroll.window: must be finite"),
             ("snap_angle = 0", snap),
             ("snap_angle = -15", snap),
-            ("snap_angle = 45\nrelease_angle = 60", snap),
+            ("snap_angle = 44\nrelease_angle = 45", release),
+            ("release_angle = 45", release),
             ("snap_angle = nan", "scroll.snap_angle: must be finite"),
             ("snap_angle = 35", release),
             ("release_angle = 15", release),
@@ -1573,6 +1572,7 @@ BTN_TASK = { toggle = 'scroll_x' }
         );
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn try_and_reset_take_the_keys_of_scroll_and_refuse_those_of_keys() {
         let r = assign(
@@ -1609,17 +1609,17 @@ BTN_TASK = { toggle = 'scroll_x' }
         let alone = ["scroll.window=100", "scroll.snap_angle=40"];
         assert_eq!(
             assign(&configured(), &args(&alone)).unwrap_err(),
-            "scroll.release_angle: must be more than snap_angle and less than 90 degrees"
+            "scroll.release_angle: must be more than snap_angle and less than 45 degrees"
         );
-        let both = ["scroll.snap_angle=40", "scroll.release_angle=50"];
+        let both = ["scroll.snap_angle=40", "scroll.release_angle=44"];
         let r = assign(&configured(), &args(&both)).unwrap();
         assert_eq!(
             unassign(&r, &args(&["scroll.release_angle"])).unwrap_err(),
-            "the changes that are left are not valid without those keys: scroll.release_angle: must be more than snap_angle and less than 90 degrees"
+            "the changes that are left are not valid without those keys: scroll.release_angle: must be more than snap_angle and less than 45 degrees"
         );
         let r = unassign(&r, &args(&["scroll.snap_angle"])).unwrap();
         let scroll = &r.settings.scroll;
-        assert_eq!((scroll.snap_angle, scroll.release_angle), (15.0, 50.0));
+        assert_eq!((scroll.snap_angle, scroll.release_angle), (15.0, 44.0));
         for bad in [
             &["scroll.step=0"][..],
             &["scroll.window=0.5"],
