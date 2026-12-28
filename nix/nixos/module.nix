@@ -280,8 +280,11 @@ let
       unitConfig.StopPropagatedFrom = keyboardUnit;
       after = map unit sides ++ [ "systemd-tmpfiles-setup.service" ];
       restartTriggers = [ config.environment.etc."agogica/${name}.toml".source ];
-      # Another program may hold the grab for a while, and each failed start is a restart:
-      # do not count them, or the instance would stay failed after five.
+      # The starts are not counted. The restarts of the instance alone, a second and more
+      # apart, never come to the five in ten seconds past which systemd leaves a unit
+      # failed. But udev starts the instance too, as every change event of a node wants it
+      # while it is not active, and agogica-attach triggers one for each node: those
+      # starts count with the restarts, as while another program holds the grab.
       startLimitIntervalSec = 0;
       serviceConfig = {
         ExecStart =

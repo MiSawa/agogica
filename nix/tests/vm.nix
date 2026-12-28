@@ -120,11 +120,10 @@ testers.runNixOSTest {
         return machine.succeed("journalctl -n 1 --show-cursor").rsplit("cursor: ", 1)[1].strip()
 
 
-    def logged(since, unit, text):
-        machine.wait_until_succeeds(
-            f"journalctl --no-pager -o cat --after-cursor='{since}' _SYSTEMD_UNIT={unit} | grep -F '{text}'",
-            timeout=SOON,
-        )
+    def logged(since, unit, text, times=1):
+        """Waits until the unit has logged the text that often after the cursor."""
+        lines = f"journalctl --no-pager -o cat --after-cursor='{since}' _SYSTEMD_UNIT={unit} | grep -cF '{text}'"
+        machine.wait_until_succeeds(f'test "$({lines})" -ge {times}', timeout=SOON)
 
 
     def node(name):
@@ -440,13 +439,14 @@ testers.runNixOSTest {
         machine.succeed(f"systemctl stop {reader}")
         assert collect("btn 1", "btn 0")["out"]["keys"] == [[272, 1], [272, 0]]
 
-    with subtest("an instance whose mouse another program has grabbed starts once the grab is released"):
+    with subtest("an instance whose mouse another program has grabbed says so and tries again until the grab is released"):
+        # written without being run, 2026-12-28; remove this line once it has passed
         machine.succeed(f"systemctl stop {unit}", f"systemd-run --unit=hold {TOOLS} watch {MOUSE} /tmp/hold grab")
         machine.wait_until_succeeds("grep -x ready /tmp/hold", timeout=SOON)
         since = cursor()
         machine.succeed(f"systemctl start {unit}")
-        # More starts than systemd allows a unit by default, 5 in 10 seconds.
-        machine.wait_until_succeeds(f"test $(systemctl show -p NRestarts --value {unit}) -ge 6", timeout=SOON)
+        # Twice: the start that failed was followed by another, a second later.
+        logged(since, unit, "another program has grabbed the device; the service tries again until it is free", times=2)
         machine.succeed("systemctl stop hold")
         served(since, "test", MOUSE)
         assert moved("move 100 0") == [[12, 0]]
