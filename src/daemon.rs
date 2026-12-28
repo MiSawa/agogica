@@ -1,8 +1,8 @@
 //! The daemon of one device: it opens and grabs the nodes, makes the clones, reads the
 //! events and the settings as they change, and writes what `core` makes of them.
 
-use crate::core::{Caps, Core, KEYBOARD, POINTER, pointer_clone, route};
-use crate::overrides;
+use crate::core::{Caps, Core, pointer_clone, route};
+use crate::overrides::{self, Resolved};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode, PropType, RelativeAxisCode};
@@ -33,11 +33,25 @@ macro_rules! log {
     }};
 }
 
-fn is_relative_pointer(dev: &RawDevice) -> bool {
-    let rel_xy = dev.supported_relative_axes().is_some_and(|r| {
-        r.contains(RelativeAxisCode::REL_X) && r.contains(RelativeAxisCode::REL_Y)
-    });
-    rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
+/// Why the daemon stops.
+enum Stop {
+    /// The device was unplugged, which is no failure.
+    Gone,
+    Failed(String),
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Stop {
+        Stop::Failed(why)
+    }
+}
+
+/// An error of a node: ENODEV is how the unplugging of the device shows.
+fn stop(what: &str, e: io::Error) -> Stop {
+    match e.raw_os_error() {
+        Some(libc::ENODEV) => Stop::Gone,
+        _ => Stop::Failed(format!("{what}: {e}")),
+    }
 }
 
 /// Opens a node so that its reads return at once and its events carry the monotonic
@@ -59,16 +73,134 @@ fn open(path: &str) -> io::Result<RawDevice> {
     RawDevice::from_fd(node.into())
 }
 
-/// The keys and the relative axes of a node.
-fn caps_of(dev: &RawDevice) -> Caps {
-    Caps {
-        keys: dev.supported_keys().into_iter().flatten().collect(),
-        axes: dev
-            .supported_relative_axes()
-            .into_iter()
-            .flatten()
-            .collect(),
+/// A node of the device, open.
+struct Node<'a> {
+    path: &'a str,
+    /// RawDevice and not Device, which resyncs after SYN_DROPPED by itself and hides it:
+    /// the clone's keys could not be set right then.
+    dev: RawDevice,
+    caps: Caps,
+}
+
+impl<'a> Node<'a> {
+    fn open(path: &'a str) -> Result<Node<'a>, String> {
+        let dev = open(path).map_err(|e| format!("{path}: {e}"))?;
+        let caps = Caps {
+            keys: dev.supported_keys().into_iter().flatten().collect(),
+            axes: dev
+                .supported_relative_axes()
+                .into_iter()
+                .flatten()
+                .collect(),
+        };
+        Ok(Node { path, dev, caps })
     }
+
+    /// What the node has to read, which is none when it has nothing, and no more than
+    /// `MAX_ROUND_EVENTS`.
+    fn read(&mut self) -> Result<Vec<InputEvent>, Stop> {
+        let mut events = Vec::new();
+        while events.len() < MAX_ROUND_EVENTS {
+            // One read gives 32 events at most.
+            match self.dev.fetch_events().map(|read| events.extend(read)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(stop("read", e)),
+            }
+        }
+        Ok(events)
+    }
+}
+
+/// The nodes of the device that are served: the one with the motion, which every device
+/// has, and that of its keyboard.
+struct Device<'a> {
+    pointer: Node<'a>,
+    keyboard: Option<Node<'a>>,
+}
+
+impl<'a> Device<'a> {
+    fn nodes(&self) -> impl Iterator<Item = &Node<'a>> {
+        std::iter::once(&self.pointer).chain(&self.keyboard)
+    }
+
+    fn nodes_mut(&mut self) -> impl Iterator<Item = &mut Node<'a>> {
+        std::iter::once(&mut self.pointer).chain(&mut self.keyboard)
+    }
+
+    /// The keys that the nodes hold down.
+    fn key_state(&self) -> io::Result<AttributeSet<KeyCode>> {
+        let mut held = AttributeSet::new();
+        for node in self.nodes() {
+            for key in node.dev.get_key_state()?.iter() {
+                held.insert(key);
+            }
+        }
+        Ok(held)
+    }
+
+    fn idle(&self) -> Result<bool, Stop> {
+        let held = self.key_state().map_err(|e| stop("key state", e))?;
+        let idle = held.iter().next().is_none();
+        Ok(idle)
+    }
+
+    /// Grabs the nodes unless one of their keys is down: whoever read the press from the
+    /// node would never read the release. The second look is for a press just before the
+    /// grab; it also drops the key events queued until then, which the others have read.
+    fn grab_if_idle(&mut self) -> Result<bool, Stop> {
+        if !self.idle()? {
+            return Ok(false);
+        }
+        for node in self.nodes_mut() {
+            let grabbed = node.dev.grab();
+            grabbed.map_err(|e| stop(&format!("grab {}", node.path), e))?;
+        }
+        if !self.idle()? {
+            for node in self.nodes_mut() {
+                node.dev.ungrab().map_err(|e| stop("ungrab", e))?;
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// Grabs the nodes once none of their keys is down. Until then, others read the
+    /// events from the nodes themselves, and what is read here is thrown away.
+    fn grab(&mut self) -> Result<(), Stop> {
+        let mut waiting = false;
+        while !self.grab_if_idle()? {
+            if !waiting {
+                log!("a key is held down; waiting for its release before grabbing the device");
+            }
+            waiting = true;
+            let _ = wait(self.nodes().map(|node| node.dev.as_fd()), None);
+            for node in self.nodes_mut() {
+                node.read()?;
+            }
+        }
+        Ok(())
+    }
+
+    /// What one round reads of the nodes, as `Core::feed` takes it: of the pointer, then
+    /// of the keyboard. Both are read before an event of either counts, as the events
+    /// count in the order of their times, and what one read left behind may be older
+    /// than what the other node gave.
+    fn read(&mut self) -> Result<[Vec<InputEvent>; 2], Stop> {
+        let pointer = self.pointer.read()?;
+        let keyboard = match &mut self.keyboard {
+            Some(node) => node.read()?,
+            None => Vec::new(),
+        };
+        Ok([pointer, keyboard])
+    }
+}
+
+fn is_relative_pointer(dev: &RawDevice) -> bool {
+    let rel_xy = dev.supported_relative_axes().is_some_and(|r| {
+        r.contains(RelativeAxisCode::REL_X) && r.contains(RelativeAxisCode::REL_Y)
+    });
+    rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
 }
 
 /// The clone of the pointer: it has the keys and the relative axes of `has`, and of the
@@ -90,42 +222,21 @@ fn clone_of(dev: &RawDevice, name: &str, has: &Caps) -> io::Result<VirtualDevice
 
 /// The clone of the keyboard has the keys of its node and nothing else: a lock key lights
 /// no LED.
-fn keyboard_clone_of(dev: &RawDevice, name: &str, node: &Caps) -> io::Result<VirtualDevice> {
-    let b = VirtualDevice::builder()?.name(name);
-    b.input_id(dev.input_id()).with_keys(&node.keys)?.build()
+fn keyboard_clone_of(node: &Node, name: &str) -> io::Result<VirtualDevice> {
+    VirtualDevice::builder()?
+        .name(name)
+        .input_id(node.dev.input_id())
+        .with_keys(&node.caps.keys)?
+        .build()
 }
 
-/// The keys that the nodes hold down.
-fn key_state(devs: &[RawDevice]) -> io::Result<AttributeSet<KeyCode>> {
-    let mut held = AttributeSet::new();
-    for dev in devs {
-        for key in dev.get_key_state()?.iter() {
-            held.insert(key);
-        }
+/// Writes the events of a frame to a clone, which gets its SYN_REPORT only with something
+/// before it.
+fn emit(clone: &mut VirtualDevice, events: &[InputEvent]) -> Result<(), String> {
+    if events.is_empty() {
+        return Ok(());
     }
-    Ok(held)
-}
-
-/// Grabs the nodes unless one of their keys is down: whoever read the press from the
-/// node would never read the release. The second look is for a press just before the
-/// grab; it also drops the key events queued until then, which the others have read.
-fn grab_if_idle(devs: &mut [RawDevice]) -> io::Result<bool> {
-    fn idle(devs: &[RawDevice]) -> io::Result<bool> {
-        Ok(key_state(devs)?.iter().next().is_none())
-    }
-    if !idle(devs)? {
-        return Ok(false);
-    }
-    for dev in devs.iter_mut() {
-        dev.grab()?;
-    }
-    if !idle(devs)? {
-        for dev in devs.iter_mut() {
-            dev.ungrab()?;
-        }
-        return Ok(false);
-    }
-    Ok(true)
+    clone.emit(events).map_err(|e| format!("uinput write: {e}"))
 }
 
 /// Waits until one of `fds` has something to read or has failed, or for `timeout_ms`.
@@ -154,7 +265,27 @@ fn watch(inotify: &Inotify) -> io::Result<()> {
     Ok(())
 }
 
-pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String> {
+/// Reads the settings again and gives them to `core`. One that cannot be read leaves the
+/// current ones.
+fn reload(name: &str, current: &mut Resolved, core: &mut Core) {
+    match overrides::resolve(name) {
+        Ok(next) => {
+            if next.ignored != current.ignored
+                && let Some(why) = &next.ignored
+            {
+                log!("temporary changes ignored: {why}");
+            }
+            if (&next.settings, next.state()) != (&current.settings, current.state()) {
+                log!("settings reloaded: {}", next.state());
+            }
+            core.reload(&next.settings);
+            *current = next;
+        }
+        Err(e) => log!("keeping the current settings: {e}"),
+    }
+}
+
+fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
     // The watch comes before the first load, so that no override is written unseen.
     let inotify = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)
         .map_err(|e| format!("inotify_init1: {}", io::Error::from(e)))?;
@@ -165,57 +296,20 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     if let Some(why) = &current.ignored {
         log!("temporary changes ignored: {why}");
     }
-    // As they are at the start, also after a reload: the clone's keys are made for them.
-    let bindings = current.settings.keys.clone();
 
-    // By node. RawDevice and not Device, which resyncs after SYN_DROPPED by itself and
-    // hides it: the clone's keys could not be set right then.
-    let paths: Vec<&str> = std::iter::once(path).chain(keyboard).collect();
-    let mut devs = Vec::new();
-    for path in &paths {
-        devs.push(open(path).map_err(|e| format!("{path}: {e}"))?);
-    }
-    if !is_relative_pointer(&devs[POINTER]) {
+    let mut device = Device {
+        pointer: Node::open(path)?,
+        keyboard: keyboard.map(Node::open).transpose()?,
+    };
+    if !is_relative_pointer(&device.pointer.dev) {
         log!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
     }
-    // An error of a node: ENODEV is how the unplugging of the device shows.
-    let gone = |what: &str, e: io::Error| match e.raw_os_error() {
-        Some(libc::ENODEV) => {
-            log!("device is gone, exiting");
-            Ok(())
-        }
-        _ => Err(format!("{what}: {e}")),
-    };
-    // Until the grab, others read the events from the nodes themselves. The clones come
-    // after it, so that a start that cannot grab shows no device.
-    let mut waiting = false;
-    loop {
-        match grab_if_idle(&mut devs) {
-            Ok(true) => break,
-            Ok(false) => {}
-            Err(e) => {
-                // The nodes are grabbed in their order, so the first that is not grabbed is
-                // the one that could not be.
-                let failed = devs.iter().position(|dev| !dev.is_grabbed());
-                return gone(&format!("grab {}", paths[failed.unwrap_or(POINTER)]), e);
-            }
-        }
-        if !waiting {
-            log!("a key is held down; waiting for its release before grabbing the device");
-        }
-        waiting = true;
-        let _ = wait(devs.iter().map(|dev| dev.as_fd()), None);
-        for dev in &mut devs {
-            if let Err(e) = dev.fetch_events().map(|events| events.count())
-                && e.kind() != io::ErrorKind::WouldBlock
-            {
-                return gone("read", e);
-            }
-        }
-    }
-    let nodes: Vec<Caps> = devs.iter().map(caps_of).collect();
-    let grabbed = |key: KeyCode| nodes.iter().any(|node| node.keys.contains(key));
+    // The clones come after the grab, so that a start that cannot grab shows no device.
+    device.grab()?;
+    // As they are at the start, also after a reload: the clone's keys are made for them.
+    let bindings = &current.settings.keys;
+    let grabbed = |key: KeyCode| device.nodes().any(|node| node.caps.keys.contains(key));
     let dead = bindings.keys().filter(|key| !grabbed(**key));
     let dead: Vec<String> = dead.map(|key| format!("{key:?}")).collect();
     if !dead.is_empty() {
@@ -224,15 +318,20 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             dead.join(", ")
         );
     }
-    let has = pointer_clone(&bindings, &nodes[POINTER]);
-    let mut core = Core::new(&current.settings, &nodes[POINTER], &has);
-    let clone = clone_of(&devs[POINTER], &format!("agogica {name}"), &has);
-    let mut clones = vec![clone.map_err(|e| format!("uinput: {e}"))?];
-    if let (Some(dev), Some(path)) = (devs.get(KEYBOARD), keyboard) {
-        let clone = keyboard_clone_of(dev, &format!("agogica {name} keyboard"), &nodes[KEYBOARD]);
-        clones.push(clone.map_err(|e| format!("uinput: {e}"))?);
-        log!("grabbed {path}, serving as \"agogica {name} keyboard\"");
-    }
+    let has = pointer_clone(bindings, &device.pointer.caps);
+    let mut core = Core::new(&current.settings, &device.pointer.caps, &has);
+    let uinput = |e: io::Error| format!("uinput: {e}");
+    let clone = clone_of(&device.pointer.dev, &format!("agogica {name}"), &has);
+    let mut clone = clone.map_err(uinput)?;
+    let mut keyboard_clone = match &device.keyboard {
+        Some(node) => {
+            let name = format!("agogica {name} keyboard");
+            let clone = keyboard_clone_of(node, &name).map_err(uinput)?;
+            log!("grabbed {}, serving as \"{name}\"", node.path);
+            Some(clone)
+        }
+        None => None,
+    };
     log!(
         "grabbed {path}, serving as \"agogica {name}\" with the {}",
         current.state()
@@ -246,12 +345,11 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         // Rounded up, so that the time has come when the poll returns for it.
         let until = |at: Instant| at.saturating_duration_since(Instant::now());
         let timeout_ms = reload_at.map(|at| until(at).as_millis() as u16 + 1);
-        // Built anew each round: reading needs the nodes mutably.
-        let fds = devs.iter().map(|dev| dev.as_fd()).chain([inotify.as_fd()]);
-        if let Err(e) = wait(fds, timeout_ms)
+        let nodes = device.nodes().map(|node| node.dev.as_fd());
+        if let Err(e) = wait(nodes.chain([inotify.as_fd()]), timeout_ms)
             && e.kind() != io::ErrorKind::Interrupted
         {
-            return Err(format!("poll: {e}"));
+            return Err(format!("poll: {e}").into());
         }
         if inotify.read_events().is_ok() {
             let _ = watch(&inotify);
@@ -259,40 +357,12 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         }
         if reload_at.is_some_and(|at| at <= Instant::now()) {
             reload_at = None;
-            match overrides::resolve(name) {
-                Ok(next) => {
-                    if next.ignored != current.ignored
-                        && let Some(why) = &next.ignored
-                    {
-                        log!("temporary changes ignored: {why}");
-                    }
-                    if (&next.settings, next.state()) != (&current.settings, current.state()) {
-                        log!("settings reloaded: {}", next.state());
-                    }
-                    core.reload(&next.settings);
-                    current = next;
-                }
-                Err(e) => log!("keeping the current settings: {e}"),
-            }
+            reload(name, &mut current, &mut core);
         }
-        // Both nodes are read before an event of either counts, as the events count in the
-        // order of their times, and each until it has no more or has given
-        // `MAX_ROUND_EVENTS`: a read gives 32 events at most, and what it left behind may
-        // be older than what the other node gave.
-        let mut reads: [Vec<InputEvent>; 2] = Default::default();
-        for (node, dev) in devs.iter_mut().enumerate() {
-            while reads[node].len() < MAX_ROUND_EVENTS {
-                match dev.fetch_events() {
-                    Ok(events) => reads[node].extend(events),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(e) => return gone("read", e),
-                }
-            }
-        }
-        let frames = match core.feed(reads, || key_state(&devs)) {
-            Ok(frames) => frames,
-            Err(e) => return gone("key state", e),
-        };
+        let reads = device.read()?;
+        let frames = core
+            .feed(reads, || device.key_state())
+            .map_err(|e| stop("key state", e))?;
         if let Some(what) = core.take_healed()
             && !healed
         {
@@ -302,14 +372,22 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             );
         }
         for frame in frames {
-            // A clone gets its SYN_REPORT only with something before it.
-            for (clone, events) in clones.iter_mut().zip(route(frame, &has.keys)) {
-                if !events.is_empty() {
-                    clone
-                        .emit(&events)
-                        .map_err(|e| format!("uinput write: {e}"))?;
-                }
+            let [of_pointer, of_keyboard] = route(frame, &has.keys);
+            emit(&mut clone, &of_pointer)?;
+            if let Some(clone) = &mut keyboard_clone {
+                emit(clone, &of_keyboard)?;
             }
         }
+    }
+}
+
+pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String> {
+    match serve(name, path, keyboard) {
+        Err(Stop::Failed(why)) => Err(why),
+        Err(Stop::Gone) => {
+            log!("device is gone, exiting");
+            Ok(())
+        }
+        Ok(()) => Ok(()),
     }
 }

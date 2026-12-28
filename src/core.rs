@@ -12,10 +12,10 @@ use evdev::{
 use std::io;
 use std::time::UNIX_EPOCH;
 
-/// The nodes of a device, in the order they are held in: the one with the motion, which
-/// every device has, and that of its keyboard.
-pub const POINTER: usize = 0;
-pub const KEYBOARD: usize = 1;
+/// The nodes of a device, in the order that `feed` takes what was read of them: the one
+/// with the motion, which every device has, and that of its keyboard.
+const POINTER: usize = 0;
+const KEYBOARD: usize = 1;
 
 /// The keys and the relative axes that a node has, or that a clone is made with: a device
 /// node cannot take a key or an axis later.
