@@ -88,6 +88,18 @@ impl<'a> Node<'a> {
         Ok(Node { path, dev, caps })
     }
 
+    /// EBUSY is another program's grab. The daemon fails on it, and its service starts
+    /// it again until the device is free.
+    fn grab(&mut self) -> Result<(), Stop> {
+        self.dev.grab().map_err(|e| match e.raw_os_error() {
+            Some(libc::EBUSY) => Stop::Failed(format!(
+                "{}: another program has grabbed the device; the service tries again until it is free",
+                self.path
+            )),
+            _ => self.stop("grab", e),
+        })
+    }
+
     /// An error of the node, named with what failed on it: ENODEV is how the unplugging
     /// of the device shows.
     fn stop(&self, what: &str, e: io::Error) -> Stop {
@@ -153,7 +165,7 @@ impl<'a> Device<'a> {
             return Ok(false);
         }
         for node in self.nodes_mut() {
-            node.dev.grab().map_err(|e| node.stop("grab", e))?;
+            node.grab()?;
         }
         if !self.idle()? {
             for node in self.nodes_mut() {
@@ -270,9 +282,9 @@ fn reload(name: &str, current: &mut Resolved, core: &mut Core) {
     match overrides::resolve(name) {
         Ok(next) => {
             if next.ignored != current.ignored
-                && let Some(why) = &next.ignored
+                && let Some(warning) = next.warning(name)
             {
-                log!("temporary changes ignored: {why}");
+                log!("{warning}");
             }
             if (&next.settings, next.state()) != (&current.settings, current.state()) {
                 log!("settings reloaded: {}", next.state());
@@ -292,8 +304,8 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
         log!("cannot watch {} yet: {e}", overrides::RUN_DIR);
     }
     let mut current = overrides::resolve(name)?;
-    if let Some(why) = &current.ignored {
-        log!("temporary changes ignored: {why}");
+    if let Some(warning) = current.warning(name) {
+        log!("{warning}");
     }
 
     let mut device = Device {

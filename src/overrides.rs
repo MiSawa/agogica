@@ -9,7 +9,7 @@ use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::io::{self, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 pub const RUN_DIR: &str = "/run/agogica";
@@ -31,7 +31,8 @@ pub struct Resolved {
     pub changes: Table,
     /// The base with the changes laid over it.
     pub settings: DeviceConfig,
-    /// Why the override was passed over, when there is one and it cannot be used.
+    /// Why the override was passed over, when there is one and it cannot be used: one
+    /// short line of plain text.
     pub ignored: Option<String>,
 }
 
@@ -81,6 +82,16 @@ impl Resolved {
         })
     }
 
+    /// What tells that the override of `name` is ignored, when it is: the same line in
+    /// the journal and from every command.
+    pub fn warning(&self, name: &str) -> Option<String> {
+        let why = self.ignored.as_ref()?;
+        Some(format!(
+            "temporary changes ignored (`agogica reset {name}` removes them): {}: {why}",
+            override_path(name).display()
+        ))
+    }
+
     /// Which settings are in force, as the journal says it.
     pub fn state(&self) -> &'static str {
         if self.changes.is_empty() {
@@ -114,16 +125,11 @@ pub fn resolve(name: &str) -> Result<Resolved, String> {
         return Err(no_settings(name));
     }
     let base = read_settings(&base_path(name))?;
-    let path = override_path(name);
-    let file = match read(&path, Source::Override) {
+    let file = match read(&override_path(name), Source::Override) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Table::new()),
         file => file.map_err(|e| e.to_string()),
     };
-    let mut resolved = resolved(base, file);
-    resolved.ignored = resolved
-        .ignored
-        .map(|why| format!("{}: {why}", path.display()));
-    Ok(resolved)
+    Ok(resolved(base, file))
 }
 
 /// A key as `try` and `reset` take it.
@@ -191,6 +197,18 @@ pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
         .map_err(|e| format!("the changes that are left are not valid without those keys: {e}"))
 }
 
+/// Why an override could not be written or removed. Without permission it names the
+/// option that says who has it, which the error of the system does not.
+fn refused(path: &Path, e: io::Error) -> String {
+    let hint = match e.kind() {
+        io::ErrorKind::PermissionDenied => {
+            " (only root and the members of services.agogica.overrideGroup may change settings)"
+        }
+        _ => "",
+    };
+    format!("{}: {e}{hint}", path.display())
+}
+
 /// Writes the override with these changes, or removes it when no change is left.
 pub fn write_override(name: &str, changes: &Table) -> Result<(), String> {
     if changes.is_empty() {
@@ -218,14 +236,14 @@ pub fn write_override(name: &str, changes: &Table) -> Result<(), String> {
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
     }
-    result.map_err(|e| format!("{}: {e}", path.display()))
+    result.map_err(|e| refused(&path, e))
 }
 
 pub fn remove_override(name: &str) -> Result<(), String> {
     let path = override_path(name);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(format!("{}: {e}", path.display())),
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(refused(&path, e)),
         Err(_) if base_path(name).exists() => Ok(()),
         Err(_) => Err(no_settings(name)),
     }

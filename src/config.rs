@@ -47,6 +47,17 @@ pub fn base_path(name: &str) -> PathBuf {
     PathBuf::from(BASE_DIR).join(format!("{name}.toml"))
 }
 
+/// A name out of a file as an error shows it: as it is when it is a bare key of TOML,
+/// and quoted otherwise, with what a terminal would act on escaped.
+fn shown(name: &str) -> String {
+    let bare = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    if !name.is_empty() && name.chars().all(bare) {
+        name.to_string()
+    } else {
+        format!("{name:?}")
+    }
+}
+
 fn ensure(ok: bool, key: &str, rule: &str) -> Result<(), String> {
     if ok {
         Ok(())
@@ -198,11 +209,11 @@ impl PointerConfig {
         let curve = curve(t, mode.as_deref())?;
         if let Some(k) = t.keys().next() {
             return Err(match mode {
-                Some(mode) => format!("{k:?}: unknown key for mode {mode}"),
+                Some(mode) => format!("{}: unknown key for mode {mode}", shown(k)),
                 None if CURVE_KEYS.contains(&k.as_str()) => {
                     format!("{k}: needs pointer.mode (linear or lut)")
                 }
-                None => format!("{k:?}: unknown key"),
+                None => format!("{}: unknown key", shown(k)),
             });
         }
         Ok(PointerConfig {
@@ -249,7 +260,7 @@ impl ScrollConfig {
             None => Self::DEFAULT.idle_ms,
         };
         match t.keys().next() {
-            Some(k) => Err(format!("{k:?}: unknown key")),
+            Some(k) => Err(format!("{}: unknown key", shown(k))),
             None => Ok(ScrollConfig {
                 step,
                 window,
@@ -315,7 +326,7 @@ impl Binding {
         };
         // What is left is of no binding, or not of this one.
         match t.keys().next() {
-            Some(k) => Err(format!("{k:?}: unknown key")),
+            Some(k) => Err(format!("{}: unknown key", shown(k))),
             None => Ok(binding),
         }
     }
@@ -375,7 +386,10 @@ impl DeviceConfig {
 
     pub fn from_table(t: &Table) -> Result<DeviceConfig, String> {
         if let Some(k) = t.keys().find(|k| !TABLES.contains(&k.as_str())) {
-            return Err(format!("{k:?}: unknown table (pointer, scroll or keys)"));
+            return Err(format!(
+                "{}: unknown table (pointer, scroll or keys)",
+                shown(k)
+            ));
         }
         let part = |name: &str| match t.get(name) {
             Some(Value::Table(table)) => Ok(table.clone()),
@@ -673,6 +687,7 @@ mod tests {
 
     #[test]
     fn without_a_mode_there_is_no_curve_and_its_keys_are_refused() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         assert_eq!(parse("").unwrap(), PointerConfig::DEFAULT);
         assert!(written(&PointerConfig::DEFAULT).is_empty());
         let s = parse("sens=0.5\ncalib_y=2").unwrap();
@@ -683,7 +698,7 @@ mod tests {
             let e = parse(&format!("sens=0.5\n{key}={value}")).unwrap_err();
             assert_eq!(e, format!("{key}: needs pointer.mode (linear or lut)"));
         }
-        assert_eq!(parse("bogus=1").unwrap_err(), "\"bogus\": unknown key");
+        assert_eq!(parse("bogus=1").unwrap_err(), "bogus: unknown key");
     }
 
     #[test]
@@ -801,6 +816,7 @@ mod tests {
 
     #[test]
     fn scroll_has_defaults_and_ranges() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let default = ScrollConfig {
             step: 15.0,
             window: 30.0,
@@ -856,7 +872,7 @@ mod tests {
             ("release_angle = 15", release),
             ("snap_angle = 30\nrelease_angle = 20", release),
             ("release_angle = 90", release),
-            ("sens = 1", "scroll.\"sens\": unknown key"),
+            ("sens = 1", "scroll.sens: unknown key"),
         ] {
             assert_eq!(device(&format!("[scroll]\n{bad}")).unwrap_err(), message);
         }
@@ -898,6 +914,7 @@ mod tests {
 
     #[test]
     fn a_binding_without_a_meaning_is_refused() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let no_key = "is not the name of a key (such as BTN_SIDE or KEY_HOME)";
         let no_mode = "expected one of scroll, scroll_x, scroll_y, scroll_snap, scroll_snap_x, scroll_snap_y, got";
         let neither = "set exactly one of hold and toggle";
@@ -910,11 +927,11 @@ mod tests {
             ("{}", neither.into()),
             (
                 "{ toggle = 'scroll', tap = 'BTN_MIDDLE' }",
-                "\"tap\": unknown key".into(),
+                "tap: unknown key".into(),
             ),
             (
                 "{ toggle = 'scroll', tap_ms = 100 }",
-                "\"tap_ms\": unknown key".into(),
+                "tap_ms: unknown key".into(),
             ),
             ("'HOME'", format!("\"HOME\" {no_key}")),
             ("'scroll_y'", format!("\"scroll_y\" {no_key}{as_mode}")),
@@ -939,7 +956,7 @@ mod tests {
             ("{ hold = 'scroll', tap_ms = 1.5 }", whole.into()),
             (
                 "{ hold = 'scroll', after = 1 }",
-                "\"after\": unknown key".into(),
+                "after: unknown key".into(),
             ),
             (
                 "['KEY_A', 'KEY_B']",

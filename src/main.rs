@@ -199,10 +199,8 @@ fn print(text: &str) -> Result<(), String> {
 /// The settings in force, with a warning when temporary changes are passed over.
 fn resolve(name: &str) -> Result<overrides::Resolved, String> {
     let resolved = overrides::resolve(name)?;
-    if let Some(why) = &resolved.ignored {
-        eprintln!(
-            "agogica: ignoring invalid temporary changes (`agogica reset {name}` removes them): {why}"
-        );
+    if let Some(warning) = resolved.warning(name) {
+        eprintln!("agogica: {warning}");
     }
     Ok(resolved)
 }
