@@ -47,7 +47,8 @@ fn open(path: &str) -> io::Result<RawDevice> {
     let clock: libc::c_int = libc::CLOCK_MONOTONIC;
     // SAFETY: the kernel reads one int through the pointer and keeps nothing of it. evdev
     // has this request and does not export it.
-    if unsafe { libc::ioctl(node.as_raw_fd(), EVIOCSCLOCKID, &clock as *const libc::c_int) } < 0 {
+    let set = unsafe { libc::ioctl(node.as_raw_fd(), EVIOCSCLOCKID, &raw const clock) };
+    if set < 0 {
         return Err(io::Error::last_os_error());
     }
     RawDevice::from_fd(node.into())

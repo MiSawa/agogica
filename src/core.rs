@@ -698,9 +698,7 @@ mod tests {
             Ok([KeyCode::KEY_A].iter().collect())
         };
         let reads = [vec![at(1, (DROPPED, 0))], vec![at(2, (DROPPED, 0))]];
-        let frames = core
-            .feed(&Live::from(&double()), reads, key_state)
-            .unwrap();
+        let frames = core.feed(&Live::from(&double()), reads, key_state).unwrap();
         let frames: Vec<Event> = frames.concat().iter().map(plain).collect();
         assert_eq!(frames, [(A, 1)]);
         assert_eq!(asked.get(), 1);
