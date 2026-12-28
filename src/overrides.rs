@@ -2,8 +2,7 @@
 //! write, laid over the configured settings, and changed by `try` and `reset`.
 
 use crate::config::{
-    CURVE_KEYS, DeviceConfig, MAX_FILE_LEN, Source, base_path, file_text, nest, plain, read,
-    read_settings,
+    CURVE_KEYS, DeviceConfig, MAX_FILE_LEN, base_path, file_text, nest, plain, read, read_settings,
 };
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -125,7 +124,7 @@ pub fn resolve(name: &str) -> Result<Resolved, String> {
         return Err(no_settings(name));
     }
     let base = read_settings(&base_path(name))?;
-    let file = match read(&override_path(name), Source::Override) {
+    let file = match read(&override_path(name), false) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Table::new()),
         file => file.map_err(|e| e.to_string()),
     };
@@ -345,7 +344,7 @@ mod tests {
         // written without being run, 2026-12-28; remove this line once it has passed
         let r = with_override("[pointer]\n\"\\u001b[2J\\nforged\" = 1");
         let why = r.ignored.unwrap();
-        assert!(why.contains("\\u{1b}[2J\\nforged"), "{why}");
+        assert!(why.contains("pointer. [2J forged: unknown key"), "{why}");
         let long = resolved(DeviceConfig::example(), Err("\x1b[2J\nforged ".repeat(100)))
             .ignored
             .unwrap();
@@ -532,8 +531,6 @@ mod tests {
         ] {
             assert!(assign(&configured(), &args(bad)).is_err(), "{bad:?}");
         }
-        let e = assign(&configured(), &args(&["pointer.\x1b[2J=1"])).unwrap_err();
-        assert_eq!(e, "pointer.\"\\u{1b}[2J\": unknown key for mode linear");
     }
 
     #[test]

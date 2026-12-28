@@ -19,14 +19,10 @@ let
       inherit description;
     };
   number = nullable lib.types.number;
-  curveMode = lib.types.enum [
-    "linear"
-    "lut"
-  ];
 
   pointerType = lib.types.submodule {
     options = {
-      mode = nullable curveMode ''
+      mode = nullable (lib.types.enum [ "linear" "lut" ]) ''
         When unset, there is no acceleration and curve keys must not be set.
         `linear`: Raw Accel "Linear" in gain mode. The gain (slope of output speed) is 1
         up to `offset`, then rises by `2 * accel` per count/ms, up to `cap`.

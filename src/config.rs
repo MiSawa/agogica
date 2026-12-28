@@ -47,17 +47,6 @@ pub fn base_path(name: &str) -> PathBuf {
     PathBuf::from(BASE_DIR).join(format!("{name}.toml"))
 }
 
-/// A name out of a file as an error shows it: as it is when it is a bare key of TOML,
-/// and quoted otherwise, with what a terminal would act on escaped.
-fn shown(name: &str) -> String {
-    let bare = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
-    if !name.is_empty() && name.chars().all(bare) {
-        name.to_string()
-    } else {
-        format!("{name:?}")
-    }
-}
-
 fn ensure(ok: bool, key: &str, rule: &str) -> Result<(), String> {
     if ok {
         Ok(())
@@ -209,11 +198,11 @@ impl PointerConfig {
         let curve = curve(t, mode.as_deref())?;
         if let Some(k) = t.keys().next() {
             return Err(match mode {
-                Some(mode) => format!("{}: unknown key for mode {mode}", shown(k)),
+                Some(mode) => format!("{k}: unknown key for mode {mode}"),
                 None if CURVE_KEYS.contains(&k.as_str()) => {
                     format!("{k}: needs pointer.mode (linear or lut)")
                 }
-                None => format!("{}: unknown key", shown(k)),
+                None => format!("{k}: unknown key"),
             });
         }
         Ok(PointerConfig {
@@ -260,7 +249,7 @@ impl ScrollConfig {
             None => Self::DEFAULT.idle_ms,
         };
         match t.keys().next() {
-            Some(k) => Err(format!("{}: unknown key", shown(k))),
+            Some(k) => Err(format!("{k}: unknown key")),
             None => Ok(ScrollConfig {
                 step,
                 window,
@@ -326,7 +315,7 @@ impl Binding {
         };
         // What is left is of no binding, or not of this one.
         match t.keys().next() {
-            Some(k) => Err(format!("{}: unknown key", shown(k))),
+            Some(k) => Err(format!("{k}: unknown key")),
             None => Ok(binding),
         }
     }
@@ -386,10 +375,7 @@ impl DeviceConfig {
 
     pub fn from_table(t: &Table) -> Result<DeviceConfig, String> {
         if let Some(k) = t.keys().find(|k| !TABLES.contains(&k.as_str())) {
-            return Err(format!(
-                "{}: unknown table (pointer, scroll or keys)",
-                shown(k)
-            ));
+            return Err(format!("{k}: unknown table (pointer, scroll or keys)"));
         }
         let part = |name: &str| match t.get(name) {
             Some(Value::Table(table)) => Ok(table.clone()),
@@ -482,23 +468,13 @@ pub fn file_text(file: &Table) -> String {
     toml::to_string(file).expect("tables of numbers, strings and arrays of numbers")
 }
 
-/// Whose file is read, which says how far its path and its text are trusted.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Source {
-    /// A settings file, which is a link by design: NixOS links /etc into the store.
-    Configured,
-    /// An override, which the members of a group place: no link is followed, and no
-    /// inline table is read.
-    Override,
-}
-
 /// Reads a TOML file without trusting what is at the path: a FIFO would block for ever,
-/// and a device such as /dev/zero never ends.
-pub fn read(path: &Path, source: Source) -> io::Result<Table> {
-    let nofollow = match source {
-        Source::Configured => 0,
-        Source::Override => libc::O_NOFOLLOW,
-    };
+/// and a device such as /dev/zero never ends. A `trusted` file is one that only root
+/// places, a settings file: it is a link by design, since NixOS links /etc into the
+/// store. An override, which the members of a group place, is read through no link and
+/// with no inline table.
+pub fn read(path: &Path, trusted: bool) -> io::Result<Table> {
+    let nofollow = if trusted { 0 } else { libc::O_NOFOLLOW };
     let file = fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK | nofollow)
@@ -516,7 +492,7 @@ pub fn read(path: &Path, source: Source) -> io::Result<Table> {
     // Inline tables nest past the limit of the parser, which holds for them and for a
     // dotted key each but not for the two together, until the stack is used up. Nothing
     // that a temporary change may set needs one.
-    if source == Source::Override && text.contains('{') {
+    if !trusted && text.contains('{') {
         return Err(io::Error::other("`{` is not allowed in temporary changes"));
     }
     text.parse().map_err(io::Error::other)
@@ -531,7 +507,7 @@ pub fn plain(why: &str) -> String {
 }
 
 pub fn read_settings(path: &Path) -> Result<DeviceConfig, String> {
-    read(path, Source::Configured)
+    read(path, true)
         .map_err(|e| e.to_string())
         .and_then(|table| DeviceConfig::from_table(&table))
         .map_err(|e| format!("{}: {}", path.display(), plain(&e)))
@@ -783,18 +759,18 @@ mod tests {
         fs::write(at("inline"), "[pointer]\nsens = { a = 1 }\n").unwrap();
         let fifo = std::ffi::CString::new(at("fifo").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        let placed = |name: &str| read(&at(name), Source::Override);
+        let placed = |name: &str| read(&at(name), false);
         let results = [
             placed("good").is_ok(),
-            read(&at("link"), Source::Configured).is_ok(),
+            read(&at("link"), true).is_ok(),
             placed("link").is_err(),
             // Without O_NONBLOCK this one would never return.
             placed("fifo").is_err(),
             placed("huge").is_err(),
-            read(&dir, Source::Override).is_err(),
+            read(&dir, false).is_err(),
             placed("none").is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
             // An inline table only where others cannot place the file.
-            read(&at("inline"), Source::Configured).is_ok(),
+            read(&at("inline"), true).is_ok(),
             placed("inline").is_err(),
         ];
         fs::remove_dir_all(&dir).unwrap();
