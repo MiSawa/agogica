@@ -93,6 +93,8 @@ testers.runNixOSTest {
     # whose nodes the kernel names after the device with " Mouse" and " Keyboard".
     COMBO = "combo"
     TWIN = "twin"
+    # A mouse that is plugged after others, to tell that systemd has acted on what came before.
+    LATE = "late-mouse"
     SOON = timedelta(seconds=60)
     # Which settings the daemon says are in force.
     BASE = "configured settings"
@@ -100,6 +102,8 @@ testers.runNixOSTest {
     # Codes of linux/input-event-codes.h.
     REL_WHEEL, REL_WHEEL_HI_RES = 8, 11
     KEY_HOME, BTN_MIDDLE = 102, 274
+    # What comes out of 30 counts downwards in scroll_y: two notches.
+    SCROLLED = {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}
     KEY_A, KEY_X, KEY_F1 = 30, 45, 59
     # The usages by which a HID keyboard reports KEY_A, KEY_F1 and KEY_F2.
     USAGE_A, USAGE_F1, USAGE_F2 = 4, 58, 59
@@ -125,12 +129,6 @@ testers.runNixOSTest {
 
 
     # written without being run, 2026-12-28; remove this line once it has passed
-    def nodes(name):
-        """The nodes of every device of that name."""
-        found = machine.succeed(f"grep -lx '{name}' /sys/class/input/event*/device/name")
-        return {path.split("/")[4] for path in found.split()}
-
-
     def key(mouse):
         """What udev names the instance of the mouse by, once it has: its node, or its device when its keyboard is served with it."""
         found = f"udevadm info --query=property --property=AGOGICA_KEY --value /dev/input/{node(mouse)}"
@@ -144,8 +142,8 @@ testers.runNixOSTest {
         return unit
 
 
-    def fake(fifo, name, vendor, product, phys="", kind="mouse"):
-        machine.succeed(f"mkfifo {fifo}", f"systemd-run --unit=fake-{name} {TOOLS} fake {fifo} {name} {vendor} {product} '{phys}' {kind}")
+    def fake(fifo, name, vendor, product, uniq="", kind="mouse"):
+        machine.succeed(f"mkfifo {fifo}", f"systemd-run --unit=fake-{name} {TOOLS} fake {fifo} {name} {vendor} {product} '{uniq}' {kind}")
 
 
     def send(*cmds, fifo=FIFO):
@@ -185,8 +183,7 @@ testers.runNixOSTest {
     machine.wait_for_unit("multi-user.target")
     base = machine.succeed("readlink -f /run/current-system").strip()
     since = cursor()
-    # Interface 0 of a device at the port fake-1, as a USB mouse names itself.
-    fake(FIFO, MOUSE, "12ab", "5678", phys="fake-1/input0")
+    fake(FIFO, MOUSE, "12ab", "5678")
     unit = served(since, "test", MOUSE)
     mouse = node(MOUSE)
 
@@ -206,7 +203,7 @@ testers.runNixOSTest {
     with subtest("udev starts an instance for the mouse by its node, which does not run as root"):
         # written without being run, 2026-12-28; remove this line once it has passed
         assert unit == f"agogica-test@{mouse}.service", unit
-        machine.succeed(f"test /dev/agogica/{mouse}/pointer -ef /dev/input/{mouse}")
+        machine.succeed(f"test /dev/agogica/test/{mouse}/pointer -ef /dev/input/{mouse}")
         user = machine.succeed(f"ps -o user= -p {main_pid()}").strip()
         assert user != "root", user
 
@@ -482,24 +479,22 @@ testers.runNixOSTest {
     with subtest("the keys of a device's keyboard go through the bindings, and a second reader of the grabbed keyboard sees nothing"):
         # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
-        fake(f"{FIFO}.3", COMBO, "12ab", "5679", phys="fake-2/input0", kind="combo")
+        fake(f"{FIFO}.3", COMBO, "12ab", "5679", uniq="02:00:00:00:00:01", kind="combo")
         keyboard = f"{COMBO} Keyboard"
         keyed = dict(fifo=f"{FIFO}.3", phys=f"{COMBO} Mouse", virt="agogica keyed")
         combo = served(since, "keyed", keyed["phys"])
         logged(since, combo, 'serving as "agogica keyed keyboard"')
         # The instance is named after the device, by which udev links its two nodes.
-        device = key(keyed["phys"])
-        assert device.startswith("hid") and "-" not in device, device
+        assert combo == "agogica-keyed@mac02:00:00:00:00:01.service", combo
         for side, name in [("pointer", keyed["phys"]), ("keys", keyboard)]:
-            machine.succeed(f"test /dev/agogica/{device}/{side} -ef /dev/input/{node(name)}")
+            machine.succeed(f"test /dev/agogica/keyed/mac02:00:00:00:00:01/{side} -ef /dev/input/{node(name)}")
         files = {keyboard: "/tmp/keys-node", "agogica keyed keyboard": "/tmp/keys-clone", "agogica keyed": "/tmp/mouse-clone"}
         readers = [watching(name, out) for name, out in files.items()]
         # KEY_F1 holds scroll_y, in which the motion of the mouse scrolls. The keyboard
         # repeats the key while it is held, and the daemon reads it before the motion.
         send(f"key {USAGE_F1}", fifo=f"{FIFO}.3")
         wait_keys(keyboard, [KEY_F1])
-        r = collect("move 0 30", **keyed)
-        assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
+        assert collect("move 0 30", **keyed)["out"] == SCROLLED
         send("key", fifo=f"{FIFO}.3")
         wait_keys(keyboard, [])
         assert moved("move 100 0", **keyed) == [[12, 0]]
@@ -521,29 +516,39 @@ testers.runNixOSTest {
         # agogica-attach sends one to every node.
         pids = main_pid(), main_pid(combo)
         machine.succeed("udevadm trigger --action=change --subsystem-match=input", "udevadm settle")
-        machine.succeed(f"systemctl is-active {unit} {combo}")
+        # udev being done does not say that systemd is. systemd takes the events in their
+        # order, so it has acted on these once it has started the instance of a mouse that
+        # was plugged after them, and a start that they caused is then done or queued.
+        since = cursor()
+        fake(f"{FIFO}.5", LATE, "beef", "0002")
+        late = served(since, "default", LATE)
+        machine.wait_until_fails("systemctl list-jobs --no-legend | grep -F agogica-", timeout=SOON)
         assert (main_pid(), main_pid(combo)) == pids
+        send("destroy", fifo=f"{FIFO}.5")
+        machine.wait_until_fails(f"systemctl is-active {late}", timeout=SOON)
 
     with subtest("a second device of the model is served on its own, and a key of one holds no mode for the other"):
         # written without being run, 2026-12-28; remove this line once it has passed
         clone = node("agogica keyed")
         pid = main_pid(combo)
         since = cursor()
-        fake(f"{FIFO}.4", TWIN, "12ab", "5679", phys="fake-3/input0", kind="combo")
+        fake(f"{FIFO}.4", TWIN, "12ab", "5679", uniq="02:00:00:00:00:02", kind="combo")
         twin = served(since, "keyed", f"{TWIN} Mouse")
         logged(since, twin, 'serving as "agogica keyed keyboard"')
         assert twin != combo and main_pid(combo) == pid, twin
         # The clones of the two differ in nothing but their nodes.
-        (other,) = nodes("agogica keyed") - {clone}
+        clones = machine.succeed("grep -lx 'agogica keyed' /sys/class/input/event*/device/name").split()
+        (other,) = {path.split("/")[4] for path in clones} - {clone}
         first = dict(keyed, virt=f"/dev/input/{clone}")
         second = dict(fifo=f"{FIFO}.4", phys=f"{TWIN} Mouse", virt=f"/dev/input/{other}")
-        send(f"key {USAGE_F1}", fifo=f"{FIFO}.4")
-        wait_keys(f"{TWIN} Keyboard", [KEY_F1])
-        assert moved("move 100 0", **first) == [[12, 0]]
-        r = collect("move 0 30", **second)
-        assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
-        send("key", fifo=f"{FIFO}.4")
-        wait_keys(f"{TWIN} Keyboard", [])
+        for held, idle in [(second, first), (first, second)]:
+            keyboard = held["phys"].replace("Mouse", "Keyboard")
+            send(f"key {USAGE_F1}", fifo=held["fifo"])
+            wait_keys(keyboard, [KEY_F1])
+            assert moved("move 100 0", **idle) == [[12, 0]]
+            assert collect("move 0 30", **held)["out"] == SCROLLED
+            send("key", fifo=held["fifo"])
+            wait_keys(keyboard, [])
 
     with subtest("unplugging a device stops its instance, and leaves that of the other of the model"):
         # written without being run, 2026-12-28; remove this line once it has passed

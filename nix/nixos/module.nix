@@ -2,6 +2,7 @@
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 let
@@ -217,68 +218,81 @@ let
   ofDevice =
     dev:
     ''DEVPATH!="/devices/virtual/input/*", SUBSYSTEMS=="input", ATTRS{id/vendor}=="${lib.toLower dev.vendor}", ATTRS{id/product}=="${lib.toLower dev.product}"'';
-  # What tells a plugged device from another of its model, the same on each of its nodes;
-  # the last line that matches counts. The interfaces of a USB device are a HID device
-  # each, so the USB device counts over the HID one, and a Bluetooth adapter is a USB
-  # device itself, so the connection counts over both. Each has a line of its own: the
-  # keys of one line that look at parents must all match the same parent. An instance
-  # names the units of its links through %i, so the value has no - and nothing else
-  # that systemd would escape: it is like hid0003:12AB:5678.0001, usb1.5 (the numbers
-  # of the bus and of the device) or bthci0:256. udev does not store a property whose
-  # name starts with a dot, so this one is not left from an earlier event.
-  physical = ''
-    ${node}, SUBSYSTEMS=="hid", ENV{.AGOGICA_DEVICE}="hid$id"
-    ${node}, SUBSYSTEMS=="usb", ATTRS{busnum}=="?*", ATTRS{devnum}=="?*", ENV{.AGOGICA_DEVICE}="usb$attr{busnum}.$attr{devnum}"
-    ${node}, SUBSYSTEMS=="bluetooth", ENV{.AGOGICA_DEVICE}="bt$id"
-  '';
+  # What tells a plugged device from another of its model, the same on each of its nodes.
+  # It is part of the names of the links and of the instance, so it has no dot, after
+  # which NixOS would not find the template of an instance to start it again at a switch,
+  # no - and nothing else that systemd would escape in the name of a link's unit. The
+  # last line that matches counts, and each has a line of its own: the keys of one line
+  # that look at parents must all match the same parent. udev does not store a property
+  # whose name starts with a dot.
+  address = lib.concatStringsSep ":" (lib.replicate 6 "[0-9A-Fa-f][0-9A-Fa-f]");
+  physical =
+    # The interfaces of a USB device, which have a node each, are of one USB device: the
+    # numbers of its bus and of the device on it.
+    ''
+      ${node}, SUBSYSTEMS=="usb", ATTRS{busnum}=="?*", ATTRS{devnum}=="?*", ENV{.AGOGICA_DEVICE}="usb$attr{busnum}:$attr{devnum}"
+    ''
+    # A Bluetooth device says its address, and may hang under the USB device of the
+    # adapter with every other, so the address counts over that. The device chooses what
+    # it says, so only an address is taken: nothing else gets into a path or a unit name.
+    + ''
+      ${node}, SUBSYSTEMS=="input", ATTRS{uniq}=="${address}", ENV{.AGOGICA_DEVICE}="mac$attr{uniq}"
+    '';
+  # A node that an instance serves is named with the entry, the side of the device that
+  # it is, and the key of the instance: the node itself, or with grabKeyboard the device,
+  # which is the same on both sides.
   rule =
     name: dev:
     let
-      # The key names the instance: the node, or the device when its keyboard is served
-      # with it.
       key = if dev.grabKeyboard then "$env{.AGOGICA_DEVICE}" else "%k";
+      line = is: side: ''
+        ${node}, ${is}, ${ofDevice dev}, ENV{AGOGICA_NAME}="${name}", ENV{AGOGICA_SIDE}="${side}", ENV{AGOGICA_KEY}="${key}"
+      '';
     in
-    ''
-      ${node}, ENV{ID_INPUT_MOUSE}=="1", ${ofDevice dev}, ENV{AGOGICA_NAME}="${name}", ENV{AGOGICA_KEY}="${key}"
-    ''
-    # The keyboard gets no AGOGICA_NAME, which would start an instance for it as for a
-    # pointer: the instance of the pointer is bound to its link.
-    + lib.optionalString dev.grabKeyboard ''
-      ${node}, ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1", ${ofDevice dev}, ENV{.AGOGICA_DEVICE}=="?*", SYMLINK+="agogica/$env{.AGOGICA_DEVICE}/keys", TAG+="systemd"
-    '';
+    line ''ENV{ID_INPUT_MOUSE}=="1"'' "pointer"
+    + lib.optionalString dev.grabKeyboard (
+      line ''ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1"'' "keys"
+    );
   rules =
-    # change events keep the properties of the earlier event, so clear them first.
-    ''
-      ${node}, ENV{AGOGICA_NAME}="", ENV{AGOGICA_KEY}=""
-    ''
-    + physical
+    physical
     + lib.concatStrings (lib.mapAttrsToList rule cfg.devices)
     + lib.optionalString (cfg.default != null) ''
-      ${node}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default", ENV{AGOGICA_KEY}="%k"
+      ${node}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default", ENV{AGOGICA_SIDE}="pointer", ENV{AGOGICA_KEY}="%k"
     ''
-    # A node that is named but has no key, as its device could not be told from
-    # another, is not served.
+    # Each side wants the instance, which so starts when the last of them comes. A node
+    # with a name and no key, as its device could not be told from another, is not served.
     + ''
-      ${node}, ENV{AGOGICA_KEY}!="", SYMLINK+="agogica/$env{AGOGICA_KEY}/pointer", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-$env{AGOGICA_NAME}@$env{AGOGICA_KEY}.service"
+      ${node}, ENV{AGOGICA_KEY}!="", SYMLINK+="agogica/$env{AGOGICA_NAME}/$env{AGOGICA_KEY}/$env{AGOGICA_SIDE}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-$env{AGOGICA_NAME}@$env{AGOGICA_KEY}.service"
     '';
   instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { inherit (cfg) default; };
 
-  # An instance is bound to the links of the nodes that it serves, which udev makes under
-  # its key: it starts once they are all there, stops when one of them goes, and may open
-  # no other node. systemd looks the links up when the instance starts.
+  # An instance serves the nodes that udev links under its name and its key, and may
+  # open no other: systemd looks the links up when the instance starts. It is bound to
+  # the pointer's link, and a start waits for that. A start without the keyboard's link
+  # fails at once, and the keyboard's node starts the instance when it comes: bound to
+  # that link as well, a start would wait for it, also for one that never comes, as
+  # when a switch that set grabKeyboard starts the instance of a node again. The
+  # instance stops when either link goes.
   service =
     name: dev:
     let
       # `default` has no keyboard: it could only be found by a vendor and a product.
       keyboard = dev.grabKeyboard or false;
-      sides = [ "pointer" ] ++ lib.optional keyboard "keys";
-      link = side: "/dev/agogica/%i/${side}";
-      units = map (side: "dev-agogica-%i-${side}.device") sides;
+      link = side: "/dev/agogica/${name}/%i/${side}";
+      # The key needs no escaping, and the name may have a -.
+      unit = side: "${utils.escapeSystemdPath "/dev/agogica/${name}"}-%i-${side}.device";
+      keys = lib.optional keyboard (unit "keys");
     in
     {
       description = "Pointer curve for ${name} (%I)";
-      bindsTo = units;
-      after = units ++ [ "systemd-tmpfiles-setup.service" ];
+      bindsTo = [ (unit "pointer") ];
+      requisite = keys;
+      unitConfig.StopPropagatedFrom = keys;
+      after = [
+        (unit "pointer")
+        "systemd-tmpfiles-setup.service"
+      ]
+      ++ keys;
       restartTriggers = [ config.environment.etc."agogica/${name}.toml".source ];
       # Another program may hold the grab for a while, and each failed start is a restart:
       # do not count them, or the instance would stay failed after five.
@@ -301,7 +315,11 @@ let
           "uinput"
         ];
         DevicePolicy = "closed";
-        DeviceAllow = [ "/dev/uinput rw" ] ++ map (side: "${link side} rw") sides;
+        DeviceAllow = [
+          "/dev/uinput rw"
+          "${link "pointer"} rw"
+        ]
+        ++ lib.optional keyboard "${link "keys"} rw";
         CapabilityBoundingSet = "";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
@@ -385,13 +403,12 @@ in
                 Also grab the keyboard that is part of the device, so that `keys` may name
                 its keys. This is for a mouse whose extra buttons send keys from a second
                 input device, a keyboard. The keys that are not bound come out of a second
-                virtual device, "agogica <name> keyboard". The service can open only the
-                two nodes of the device that it serves, and each of two devices of this
-                model that are plugged at once is served on its own. The nodes of a device
-                are found by its USB device, so two mice with this vendor and product
-                behind one USB device, such as a receiver, collide, and at most one of
-                them is served. A device without a keyboard is not served: the start of
-                its service waits for the keyboard and times out. A button for which the
+                virtual device, "agogica <name> keyboard". udev finds the two nodes of a
+                device by its USB device or by its Bluetooth address, and the service can
+                open only these two. Two devices of this model are served each on its
+                own, unless they share one USB device, such as a receiver, which is not
+                supported. A device that has neither a USB device nor a Bluetooth address,
+                or that has no keyboard node, is not served. A button for which the
                 device sends the press and the release together cannot be held.
               '';
             };

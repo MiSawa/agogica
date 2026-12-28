@@ -35,15 +35,15 @@ DESCRIPTORS = {
 }
 
 
-def fake(fifo, name, vendor, product, phys="", kind="mouse"):
+def fake(fifo, name, vendor, product, uniq="", kind="mouse"):
     descriptor = DESCRIPTORS[kind]
     uhid = os.open("/dev/uhid", os.O_RDWR)
     create = struct.pack(
         "<I128s64s64sHHIIII",
         UHID_CREATE2,
         name.encode(),
-        phys.encode(),
         b"",
+        uniq.encode(),
         len(descriptor),
         BUS_USB,
         int(vendor, 16),

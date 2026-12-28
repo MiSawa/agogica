@@ -54,20 +54,31 @@ let
   device = vendor: product: { inherit vendor product pointer; };
   # What the instance of a device is bound to, may open and runs, and the rules of udev.
   unit =
-    dev:
+    name: dev:
     let
-      c = system { devices.x = dev; };
-      service = c.systemd.services."agogica-x@";
+      c = system { devices.${name} = dev; };
+      service = c.systemd.services."agogica-${name}@";
     in
     {
-      inherit (service) bindsTo after;
+      inherit (service) bindsTo requisite after;
+      inherit (service.unitConfig) StopPropagatedFrom;
       inherit (service.serviceConfig) ExecStart DeviceAllow;
       rules = c.services.udev.extraRules;
     };
-  pointerLink = "/dev/agogica/%i/pointer";
-  keysLink = "/dev/agogica/%i/keys";
-  pointerUnit = "dev-agogica-%i-pointer.device";
-  keysUnit = "dev-agogica-%i-keys.device";
+  # What the lines of the rules give a property, in their order.
+  given =
+    property: rules:
+    lib.concatMap (
+      line:
+      let
+        value = builtins.match ''.* ENV[{]${property}[}]="([^"]*)".*'' line;
+      in
+      lib.optionals (value != null) value
+    ) (lib.splitString "\n" rules);
+  pointerLink = "/dev/agogica/x/%i/pointer";
+  keysLink = "/dev/agogica/x/%i/keys";
+  pointerUnit = "dev-agogica-x-%i-pointer.device";
+  keysUnit = "dev-agogica-x-%i-keys.device";
   docs = nixosOptionsDoc {
     options = { inherit ((nixos ../nixos/module.nix).options.services) agogica; };
   };
@@ -112,8 +123,10 @@ assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };
 # written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
-  with unit (device "0001" "0002");
+  with unit "x" (device "0001" "0002");
   bindsTo == [ pointerUnit ]
+  && requisite == [ ]
+  && StopPropagatedFrom == [ ]
   && lib.elem pointerUnit after
   && lib.hasSuffix " daemon x ${pointerLink}" ExecStart
   &&
@@ -121,17 +134,19 @@ assert lib.assertMsg (
       "/dev/uinput rw"
       "${pointerLink} rw"
     ]
-  && lib.hasInfix ''ENV{AGOGICA_NAME}="x", ENV{AGOGICA_KEY}="%k"'' rules
-  && !lib.hasInfix "/keys" rules
+  && given "AGOGICA_SIDE" rules == [ "pointer" ]
+  && given "AGOGICA_KEY" rules == [ "%k" ]
 ) "a device without grabKeyboard is not served by its node alone";
 # written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
-  with unit (device "0001" "0002" // { grabKeyboard = true; });
-  bindsTo == [
+  with unit "x" (device "0001" "0002" // { grabKeyboard = true; });
+  bindsTo == [ pointerUnit ]
+  && requisite == [ keysUnit ]
+  && StopPropagatedFrom == [ keysUnit ]
+  && lib.all (dep: lib.elem dep after) [
     pointerUnit
     keysUnit
   ]
-  && lib.all (dep: lib.elem dep after) bindsTo
   && lib.hasSuffix " daemon x ${pointerLink} --keyboard ${keysLink}" ExecStart
   &&
     DeviceAllow == [
@@ -139,23 +154,18 @@ assert lib.assertMsg (
       "${pointerLink} rw"
       "${keysLink} rw"
     ]
-  && lib.hasInfix ''ENV{AGOGICA_NAME}="x", ENV{AGOGICA_KEY}="$env{.AGOGICA_DEVICE}"'' rules
-  && lib.hasInfix ''SYMLINK+="agogica/$env{.AGOGICA_DEVICE}/keys", TAG+="systemd"'' rules
-) "a device with grabKeyboard is not served by its two nodes";
+  &&
+    given "AGOGICA_SIDE" rules == [
+      "pointer"
+      "keys"
+    ]
+  && lib.unique (given "AGOGICA_KEY" rules) == [ "$env{.AGOGICA_DEVICE}" ]
+  # A dot in the key of an instance would hide its template from a switch of NixOS.
+  && lib.length (given "[.]AGOGICA_DEVICE" rules) == 2
+  && lib.all (key: !lib.hasInfix "." key) (given "[.]AGOGICA_DEVICE" rules)
+) "a device with grabKeyboard is not served by its two nodes, under a key without a dot";
 # written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
-  with system {
-    devices.x = device "0001" "0002" // {
-      grabKeyboard = true;
-    };
-    default = { };
-  };
-  lib.hasInfix ''ENV{AGOGICA_NAME}="default", ENV{AGOGICA_KEY}="%k"'' services.udev.extraRules
-  && systemd.services."agogica-default@".bindsTo == [ pointerUnit ]
-  && lib.attrNames (lib.filterAttrs (name: _: lib.hasPrefix "agogica-" name) systemd.services) == [
-    "agogica-attach"
-    "agogica-default@"
-    "agogica-x@"
-  ]
-) "the default is not served by the node, or there is a unit besides the instances and agogica-attach";
+  (unit "a-b" (device "0001" "0002")).bindsTo == [ "dev-agogica-a\\x2db-%i-pointer.device" ]
+) "the unit of a link is not named with the name of the device escaped";
 runCommand "agogica-eval" { } "ln -s ${docs.optionsJSON} $out"

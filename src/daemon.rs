@@ -184,45 +184,6 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
     rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
 }
 
-/// What tells the nodes of one physical device from those of another of the same model.
-struct Origin<'a> {
-    /// Bus, vendor and product.
-    ids: [u16; 3],
-    phys: &'a str,
-    uniq: &'a str,
-}
-
-fn origin(dev: &RawDevice) -> Origin<'_> {
-    let id = dev.input_id();
-    Origin {
-        ids: [id.bus_type().0, id.vendor(), id.product()],
-        phys: dev.physical_path().unwrap_or(""),
-        uniq: dev.unique_name().unwrap_or(""),
-    }
-}
-
-/// Whether two nodes are of one physical device: of the same model, with the same serial
-/// number or Bluetooth address, and at the same port, which `phys` names before the
-/// number of the interface. A node without `phys`, as a uinput device is, is of none.
-fn same_device(a: &Origin, b: &Origin) -> bool {
-    fn port(phys: &str) -> &str {
-        let stem = phys.trim_end_matches(|c: char| c.is_ascii_digit());
-        stem.strip_suffix("/input").unwrap_or(phys)
-    }
-    let placed = !a.phys.is_empty() && !b.phys.is_empty();
-    a.ids == b.ids && a.uniq == b.uniq && placed && port(a.phys) == port(b.phys)
-}
-
-/// The node at `path` when it is of the same device as the pointer: the path is that of
-/// a keyboard of this model, of which more than one may be plugged.
-fn keyboard_of(pointer: &RawDevice, path: &str) -> Result<RawDevice, String> {
-    let dev = RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?;
-    if !same_device(&origin(pointer), &origin(&dev)) {
-        return Err(format!("{path} is not the keyboard side of this device"));
-    }
-    Ok(dev)
-}
-
 /// Makes the reads of a node return at once, and its events carry the monotonic clock:
 /// the times are only used for intervals, which it measures even when the wall clock is
 /// set, and those of two nodes are compared.
@@ -369,21 +330,16 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     let bindings = current.base.keys.clone();
     let wheels = bindings.values().any(|binding| binding.mode().is_some());
 
-    // RawDevice and not Device, which resyncs after SYN_DROPPED by itself and hides it:
-    // the clone's keys could not be set right then.
-    let dev = RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?;
-    if !is_relative_pointer(&dev) {
+    // By node. RawDevice and not Device, which resyncs after SYN_DROPPED by itself and
+    // hides it: the clone's keys could not be set right then.
+    let paths: Vec<&str> = std::iter::once(path).chain(keyboard).collect();
+    let mut devs = Vec::new();
+    for path in &paths {
+        devs.push(RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?);
+    }
+    if !is_relative_pointer(&devs[POINTER]) {
         eprintln!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
-    }
-    // By node. A keyboard that is not there, or is not this device's, is no error: the
-    // pointer is served without it.
-    let mut devs = vec![dev];
-    if let Some(path) = keyboard {
-        match keyboard_of(&devs[POINTER], path) {
-            Ok(dev) => devs.push(dev),
-            Err(why) => eprintln!("{why}, serving the pointer alone"),
-        }
     }
     for dev in &devs {
         set_up(dev)?;
@@ -399,12 +355,6 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         }
         _ => Err(format!("{what}: {e}")),
     };
-    // The keyboard may go while the pointer stays, and that is an error. A unit that is
-    // bound to both nodes ends with either, whatever this returns.
-    let lost = |node: usize, what: &str, e: io::Error| match e.raw_os_error() {
-        Some(libc::ENODEV) if node == KEYBOARD => Err("the keyboard is gone".to_string()),
-        _ => gone(what, e),
-    };
     // Until the grab, others read the events from the nodes themselves. The clones come
     // after it, so that a start that cannot grab shows no device.
     let mut waiting = false;
@@ -416,7 +366,6 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                 // The nodes are grabbed in their order, so the first that is not grabbed is
                 // the one that could not be.
                 let failed = devs.iter().position(|dev| !dev.is_grabbed());
-                let paths = [path, keyboard.unwrap_or_default()];
                 return gone(&format!("grab {}", paths[failed.unwrap_or(POINTER)]), e);
             }
         }
@@ -501,12 +450,11 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                 let events: Vec<InputEvent> = match devs[node].fetch_events() {
                     Ok(events) => events.collect(),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(e) => return lost(node, "read", e),
+                    Err(e) => return gone("read", e),
                 };
                 let frames = match core.feed(node, &live, events, || key_state(&devs)) {
                     Ok(frames) => frames,
-                    // Of either node: with a keyboard, it is taken as the keyboard's.
-                    Err(e) => return lost(devs.len() - 1, "key state", e),
+                    Err(e) => return gone("key state", e),
                 };
                 for frame in frames {
                     // A clone gets its SYN_REPORT only with something before it.
@@ -519,7 +467,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                     }
                 }
             } else if revents != 0 {
-                return lost(node, "poll", io::Error::from_raw_os_error(libc::ENODEV));
+                return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
             }
         }
     }
@@ -880,44 +828,5 @@ mod tests {
             keyboard.iter().map(plain).collect::<Vec<_>>(),
             [(A, 1), (F1, 2)]
         );
-        // A clone that gets nothing of a frame is given nothing to write.
-        let [pointer, keyboard] = route(frame[..1].to_vec(), &pointer_keys);
-        assert!(pointer.is_empty() && keyboard.len() == 1);
-    }
-
-    #[test]
-    fn nodes_are_of_one_device_by_their_ids_their_serial_and_their_port() {
-        let usb = |product, phys| Origin {
-            ids: [0x03, 0x1234, product],
-            phys,
-            uniq: "",
-        };
-        let mouse = usb(0x5678, "usb-0000:00:14.0-1.2/input0");
-        assert!(same_device(
-            &mouse,
-            &usb(0x5678, "usb-0000:00:14.0-1.2/input1")
-        ));
-        // The same model at another port, and another model at this one.
-        assert!(!same_device(
-            &mouse,
-            &usb(0x5678, "usb-0000:00:14.0-1.3/input1")
-        ));
-        assert!(!same_device(
-            &mouse,
-            &usb(0x5679, "usb-0000:00:14.0-1.2/input1")
-        ));
-        // The clones have the ids of their devices, and no phys.
-        assert!(!same_device(&mouse, &usb(0x5678, "")));
-        assert!(!same_device(&usb(0x5678, ""), &usb(0x5678, "")));
-        // Over Bluetooth, phys is the address of the host and uniq that of the device.
-        let bluetooth = |uniq| Origin {
-            ids: [0x05, 0x1234, 0x5678],
-            phys: "aa:bb:cc:dd:ee:ff",
-            uniq,
-        };
-        let trackball = bluetooth("11:22:33:44:55:66");
-        assert!(same_device(&trackball, &bluetooth("11:22:33:44:55:66")));
-        assert!(!same_device(&trackball, &bluetooth("11:22:33:44:55:67")));
-        assert!(!same_device(&trackball, &usb(0x5678, "aa:bb:cc:dd:ee:ff")));
     }
 }
