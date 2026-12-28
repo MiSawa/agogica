@@ -243,6 +243,8 @@ impl Core {
             self.mode = mode;
         }
         match mode {
+            // A frame without motion is none for the pointer or for scrolling: it would
+            // start the time that the next speed is measured over, and that of being idle.
             _ if (dx, dy) == (0, 0) => {}
             None => {
                 let (ox, oy) = self.acc.frame(&live.pointer, t_us, dx, dy);
@@ -801,5 +803,25 @@ mod tests {
             made(Bindings::new(), &[x, y, wheel]),
             (vec![x, y, wheel], vec![])
         );
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn a_frame_without_motion_leaves_the_time_that_the_next_speed_is_measured_over() {
+        let live = Live::from(&DeviceConfig {
+            pointer: PointerConfig::example_trackball(),
+            ..DeviceConfig::DEFAULT
+        });
+        let mut core = Core::default();
+        let mut frame = |t_ms, ev| {
+            let reads = [vec![at(t_ms, ev), at(t_ms, (SYN, 0))], vec![]];
+            let held = || Ok(AttributeSet::new());
+            let frames = core.feed(&live, reads, held).unwrap();
+            frames.concat().iter().map(plain).collect::<Vec<Event>>()
+        };
+        assert!(frame(0, (X, 1)).is_empty());
+        assert_eq!(frame(900, (LEFT, 1)), [(LEFT, 1)]);
+        // Slow, as after 900 ms at rest: 1 ms after a frame that counts, it would be 6.
+        assert_eq!(frame(901, (X, 10)), [(X, 1)]);
     }
 }

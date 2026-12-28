@@ -105,9 +105,6 @@ impl Accelerator {
     }
 
     pub fn frame(&mut self, t: &PointerTransform, t_us: u64, dx: i32, dy: i32) -> (i32, i32) {
-        if dx == 0 && dy == 0 {
-            return (0, 0);
-        }
         let dt_us = match self.last_us {
             None => MAX_DT_US,
             Some(last) => t_us.saturating_sub(last).clamp(MIN_DT_US, MAX_DT_US),
@@ -456,16 +453,6 @@ mod tests {
         let mut a = Accelerator::default();
         a.frame(&s, 1_000_000, 1, 0);
         let (x, _) = a.frame(&s, 11_000_000, 10, 0);
-        assert_eq!(x, 1);
-    }
-
-    #[test]
-    fn frames_without_motion_do_not_touch_timing() {
-        let s = example_trackball();
-        let mut a = Accelerator::default();
-        a.frame(&s, 1_000_000, 1, 0);
-        assert_eq!(a.frame(&s, 1_900_000, 0, 0), (0, 0));
-        let (x, _) = a.frame(&s, 1_901_000, 10, 0);
         assert_eq!(x, 1);
     }
 
