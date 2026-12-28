@@ -126,16 +126,15 @@ fn grab_if_idle(devs: &mut [RawDevice]) -> io::Result<bool> {
     Ok(true)
 }
 
-/// Waits until one of `fds` has something to read or has failed, or for `timeout_ms`, and
-/// gives what each of them has. What `PollFlags` cannot name counts as a failure.
+/// Waits until one of `fds` has something to read or has failed, or for `timeout_ms`.
+/// Which of them it was is not asked: every read returns at once and tells.
 fn wait<'fd>(
     fds: impl Iterator<Item = BorrowedFd<'fd>>,
     timeout_ms: Option<u16>,
-) -> io::Result<Vec<PollFlags>> {
+) -> io::Result<()> {
     let mut fds: Vec<PollFd> = fds.map(|fd| PollFd::new(fd, PollFlags::POLLIN)).collect();
     poll(&mut fds, timeout_ms)?;
-    let has = |fd: &PollFd| fd.revents().unwrap_or(PollFlags::POLLERR);
-    Ok(fds.iter().map(has).collect())
+    Ok(())
 }
 
 /// Watches for /run/agogica to appear, as it does again after it was removed, and then
@@ -249,16 +248,14 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         // Rounded up, so that the time has come when the poll returns for it.
         let until = |at: Instant| at.saturating_duration_since(Instant::now());
         let timeout_ms = reload_at.map(|at| until(at).as_millis() as u16 + 1);
-        // The nodes, and after them the watch. They are named anew for every wait, as the
-        // nodes cannot be read while they are lent to it.
+        // Built anew each round: reading needs the nodes mutably.
         let fds = devs.iter().map(|dev| dev.as_fd()).chain([inotify.as_fd()]);
-        let ready = match wait(fds, timeout_ms) {
-            Ok(ready) => ready,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(format!("poll: {e}")),
-        };
-        if !ready[devs.len()].is_empty() {
-            while inotify.read_events().is_ok_and(|events| !events.is_empty()) {}
+        if let Err(e) = wait(fds, timeout_ms)
+            && e.kind() != io::ErrorKind::Interrupted
+        {
+            return Err(format!("poll: {e}"));
+        }
+        if inotify.read_events().is_ok() {
             let _ = watch(&inotify);
             reload_at.get_or_insert(Instant::now() + RELOAD_INTERVAL);
         }
@@ -282,20 +279,15 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         }
         // Both nodes are read before an event of either counts, as the events count in the
         // order of their times, and each until it has no more: a read gives 32 events at
-        // most, and what it left behind may be older than what the other node gave. The
-        // kernel has no more at the end of a frame, and `Core::feed` takes whole frames.
+        // most, and what it left behind may be older than what the other node gave.
         let mut reads: [Vec<InputEvent>; 2] = Default::default();
         for (node, dev) in devs.iter_mut().enumerate() {
-            if ready[node].contains(PollFlags::POLLIN) {
-                loop {
-                    match dev.fetch_events() {
-                        Ok(events) => reads[node].extend(events),
-                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                        Err(e) => return gone("read", e),
-                    }
+            loop {
+                match dev.fetch_events() {
+                    Ok(events) => reads[node].extend(events),
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                    Err(e) => return gone("read", e),
                 }
-            } else if !ready[node].is_empty() {
-                return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
             }
         }
         let frames = match core.feed(&live, reads, || key_state(&devs)) {
