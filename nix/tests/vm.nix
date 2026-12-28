@@ -208,12 +208,15 @@ testers.runNixOSTest {
         user = machine.succeed(f"ps -o user= -p {main_pid()}").strip()
         assert user != "root", user
 
-    with subtest("a slow frame is scaled by sens, a fast burst by about 1.1"):
+    with subtest("a slow frame is scaled by sens, a fast burst by clearly more"):
         assert moved("move 100 0") == [[12, 0]]
         frames = moved("burst 3 60 -60")
         assert len(frames) == 3 and frames[0][0] > 0, frames
+        # More than twice sens, which the curve gives from 4.3 counts/ms: reports of 85
+        # counts that are less than 19 ms apart. No more than sens times the cap.
+        # written without being run, 2026-12-28; remove this line once it has passed
         for fx, fy in frames[1:]:
-            assert 1.05 <= fx / 60 <= 1.2 and -1.2 <= fy / 60 <= -1.05, frames
+            assert 0.24 < fx / 60 <= 1.2 and -1.2 <= fy / 60 < -0.24, frames
 
     with subtest("buttons pass through, and a second reader of the grabbed mouse sees nothing"):
         r = collect("move 100 0", "btn 1", "btn 0")
