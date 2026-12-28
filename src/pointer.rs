@@ -368,7 +368,6 @@ mod tests {
 
     #[test]
     fn two_frames_count_as_no_less_than_a_tenth_of_a_ms_apart_and_no_more_than_100() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         // The multiplier is 1 + the speed in counts/ms.
         let s = transform(PointerConfig::linear(1.0, 1.0, 0.0, None));
         // What `dx` counts become `after_us` after a frame at one second.

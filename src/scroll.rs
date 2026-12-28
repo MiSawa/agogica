@@ -447,7 +447,6 @@ mod tests {
 
     #[test]
     fn after_idle_ms_without_motion_the_fraction_is_gone_and_the_notch_goes_on() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut s = Scroll::default();
         let down = |s: &mut Scroll, t_ms| frame(s, 16.0, Mode::Scroll, t_ms, (0.0, 1.0));
         assert_eq!(down(&mut s, 1000), [(Y_HI, -7)]);
@@ -467,7 +466,6 @@ mod tests {
 
     #[test]
     fn over_a_long_run_the_notches_stay_within_one_of_what_the_units_make_in_every_mode() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let c = config(17.3);
         for mode in Mode::ALL {
             let r = &mut crate::random(7);
@@ -664,7 +662,6 @@ mod tests {
 
     #[test]
     fn a_snapped_axis_holds_as_long_however_the_path_is_cut_into_frames() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         // 960 counts down in frames of `per_frame`, then a count sideways in each frame:
         // how many of those it takes until one scrolls sideways.
         let held = |per_frame: u32| {

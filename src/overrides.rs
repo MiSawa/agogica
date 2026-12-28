@@ -527,7 +527,6 @@ mod tests {
 
     #[test]
     fn an_override_takes_the_place_of_a_link_and_one_too_large_is_not_written() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let dir = std::env::temp_dir().join(format!("agogica-write-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let (path, victim) = (dir.join("x.toml"), dir.join("victim"));

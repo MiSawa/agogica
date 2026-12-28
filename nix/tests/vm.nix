@@ -86,7 +86,6 @@ testers.runNixOSTest {
   # Nothing waits a length of time for the daemon. What it does is waited for in its
   # journal, after a cursor taken before the cause; what a mouse sends, with a mark that
   # `collect` sends after it.
-  # written without being run, 2026-12-28; remove this line once it has passed
   testScript = ''
     import json
     from datetime import timedelta

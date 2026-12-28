@@ -150,7 +150,6 @@ assert lib.assertMsg (
   && given "AGOGICA_TEMPLATE" rules == [ "agogica-x" ]
   && given "[.]AGOGICA_DEVICE" rules == [ ]
 ) "a device without grabKeyboard is not served by its node alone";
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002" // { grabKeyboard = true; });
   bindsTo == [ pointerUnit ]

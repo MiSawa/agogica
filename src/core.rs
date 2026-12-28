@@ -481,7 +481,6 @@ mod tests {
 
     #[test]
     fn a_held_mode_takes_the_calibrated_motion_from_the_pointer() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         // The key counts before the motion of its frame. 30 counts are two notches.
         let read = [
@@ -510,7 +509,6 @@ mod tests {
 
     #[test]
     fn a_mode_scrolls_by_the_motion_as_the_pointer_turns_and_calibrates_it() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let pointer = PointerConfig {
             calib: 2.0,
             angle_x: 90.0,
@@ -569,7 +567,6 @@ mod tests {
 
     #[test]
     fn what_is_left_of_the_motion_stays_while_the_active_mode_does() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = |mode| Binding::Hold {
             mode,
             tap: None,
@@ -789,7 +786,6 @@ mod tests {
 
     #[test]
     fn random_keys_are_never_pressed_or_released_twice_and_none_stays_down() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         for seed in 0..40 {
             random_keys(seed);
         }
@@ -797,7 +793,6 @@ mod tests {
 
     #[test]
     fn the_frames_of_two_nodes_count_in_the_order_of_their_times() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollY,
             tap: Some(KeyCode::KEY_HOME),
@@ -865,7 +860,6 @@ mod tests {
 
     #[test]
     fn a_reload_resets_the_motion_and_leaves_the_held_mode() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollSnapY,
             tap: None,
