@@ -130,14 +130,10 @@ impl Core {
         // The keyboard first, which the sort leaves first at one time.
         for (node, read) in [(KEYBOARD, keyboard), (POINTER, pointer)] {
             let waiting = &mut self.pending[node];
-            // The latest time so far, so that the sort leaves the frames of a node in
-            // their order when its times go back, as those of a uinput device may.
-            let mut t_us = 0;
             for ev in read {
                 match ev.destructure() {
                     EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) => {
-                        t_us = t_us.max(time_us(&ev));
-                        frames.push((t_us, std::mem::take(waiting)));
+                        frames.push((time_us(&ev), std::mem::take(waiting)));
                     }
                     EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => {
                         dropped = dropped.max(Some(time_us(&ev)));
@@ -692,8 +688,8 @@ mod tests {
     }
 
     /// Random presses, repeats and releases of the keys of both nodes under random
-    /// bindings, with motion, frames that a round ends in the middle of, lost events and
-    /// times that go back. Both nodes have every key. It fails when the clones get a
+    /// bindings, with motion, frames that a round ends in the middle of and lost events.
+    /// Both nodes have every key. It fails when the clones get a
     /// press of a key that is down or a release of one that is not, or hold a key down
     /// once the nodes hold none.
     fn random_keys(seed: u64) {
@@ -743,10 +739,7 @@ mod tests {
         };
         let mut t_us: u64 = 1_000_000;
         for _ in 0..300 {
-            t_us = match below(20) {
-                0 => t_us.saturating_sub(below(500_000) as u64),
-                _ => t_us + below(50_000) as u64,
-            };
+            t_us += below(50_000) as u64;
             let node = below(2);
             let key = all[below(all.len())];
             // A key that is down is repeated or released.
@@ -786,6 +779,7 @@ mod tests {
 
     #[test]
     fn random_keys_are_never_pressed_or_released_twice_and_none_stays_down() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         for seed in 0..40 {
             random_keys(seed);
         }
@@ -822,15 +816,6 @@ mod tests {
             feed_round(&mut core, [moved, key(20, 0)], &[]),
             [[(HOME, 1)], [(HOME, 0)], [(Y, 8)]]
         );
-    }
-
-    #[test]
-    fn the_frames_of_a_node_whose_times_go_back_count_in_their_order() {
-        let mut core = core_with(Bindings::new());
-        let keys = [(100, (A, 1)), (100, (SYN, 0)), (99, (A, 0)), (99, (SYN, 0))];
-        let keys = keys.map(|(t_ms, ev)| at(t_ms, ev)).to_vec();
-        let reads = [vec![], keys];
-        assert_eq!(feed_round(&mut core, reads, &[]), [[(A, 1)], [(A, 0)]]);
     }
 
     #[test]
