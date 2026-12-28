@@ -279,13 +279,7 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
     let mut healed = false;
     loop {
         let fds = nodes.iter().map(|node| node.dev.as_fd());
-        // EINTR is no failure: no signal is handled, but a process that was stopped and
-        // continued (SIGSTOP, SIGCONT) may get it from a call that waits.
-        if let Err(e) = wait(fds.chain([inotify.as_fd()]))
-            && e.kind() != io::ErrorKind::Interrupted
-        {
-            return Err(format!("poll: {e}").into());
-        }
+        wait(fds.chain([inotify.as_fd()])).map_err(|e| format!("poll: {e}"))?;
         if inotify.read_events().is_ok() {
             let _ = watch(&inotify);
             reload(name, &mut current, &mut core);
