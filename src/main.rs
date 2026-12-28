@@ -213,6 +213,7 @@ fn completion(exe: &Path) -> Result<String, String> {
 }
 
 fn real_main(command: Command) -> Result<(), String> {
+    let run_dir = Path::new(overrides::RUN_DIR);
     match command {
         Command::List => {
             let names = device_names(Path::new(config::BASE_DIR));
@@ -234,14 +235,16 @@ fn real_main(command: Command) -> Result<(), String> {
         Command::Try { name, assignments } => {
             let current = resolve(&name)?;
             let next = overrides::assign(&current, &assignments)?;
-            overrides::write_override(&name, &next.changes)?;
+            overrides::write_override(run_dir, &name, &next.changes)?;
             print(&show::changes(&current.settings, &next.settings))
         }
-        Command::Reset { name, keys } if keys.is_empty() => overrides::remove_override(&name),
+        Command::Reset { name, keys } if keys.is_empty() => {
+            overrides::remove_override(run_dir, &name)
+        }
         Command::Reset { name, keys } => {
             let current = resolve(&name)?;
             let next = overrides::unassign(&current, &keys)?;
-            overrides::write_override(&name, &next.changes)?;
+            overrides::write_override(run_dir, &name, &next.changes)?;
             print(&show::changes(&current.settings, &next.settings))
         }
         Command::Check { file } => config::read_settings(&file).map(drop),

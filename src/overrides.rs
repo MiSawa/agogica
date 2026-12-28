@@ -16,8 +16,9 @@ pub const RUN_DIR: &str = "/run/agogica";
 /// write /run/agogica would come to type keys through it.
 pub const PARTS: [&str; 2] = ["pointer", "scroll"];
 
-pub fn override_path(name: &str) -> PathBuf {
-    PathBuf::from(RUN_DIR).join(format!("{name}.toml"))
+/// The override of `name` in `dir`, which is `RUN_DIR` but in a test.
+pub fn override_path(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!("{name}.toml"))
 }
 
 /// The active settings, the same for the daemon and for every command.
@@ -87,7 +88,7 @@ impl Resolved {
         let why = self.ignored.as_ref()?;
         Some(format!(
             "temporary changes ignored (`agogica reset {name}` removes them): {}: {why}",
-            override_path(name).display()
+            override_path(Path::new(RUN_DIR), name).display()
         ))
     }
 
@@ -124,7 +125,7 @@ pub fn resolve(name: &str) -> Result<Resolved, String> {
         return Err(no_settings(name));
     }
     let base = read_settings(&base_path(name))?;
-    let file = match read(&override_path(name), false) {
+    let file = match read(&override_path(Path::new(RUN_DIR), name), false) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Table::new()),
         file => file.map_err(|e| e.to_string()),
     };
@@ -209,15 +210,15 @@ fn refused(path: &Path, e: io::Error) -> String {
 }
 
 /// Writes the override with these changes, or removes it when no change is left.
-pub fn write_override(name: &str, changes: &Table) -> Result<(), String> {
+pub fn write_override(dir: &Path, name: &str, changes: &Table) -> Result<(), String> {
     if changes.is_empty() {
-        return remove_override(name);
+        return remove_override(dir, name);
     }
     let text = file_text(&nest(changes));
     if text.len() as u64 > MAX_FILE_LEN {
         return Err(format!("the changes are larger than {MAX_FILE_LEN} bytes"));
     }
-    let path = override_path(name);
+    let path = override_path(dir, name);
     // Others can write to the directory: the name is one they cannot guess, and
     // create_new takes neither a file nor a link that is already there.
     let random = RandomState::new().build_hasher().finish();
@@ -238,8 +239,8 @@ pub fn write_override(name: &str, changes: &Table) -> Result<(), String> {
     result.map_err(|e| refused(&path, e))
 }
 
-pub fn remove_override(name: &str) -> Result<(), String> {
-    let path = override_path(name);
+pub fn remove_override(dir: &Path, name: &str) -> Result<(), String> {
+    let path = override_path(dir, name);
     match fs::remove_file(&path) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() != io::ErrorKind::NotFound => Err(refused(&path, e)),
@@ -523,10 +524,39 @@ mod tests {
 
     #[test]
     fn an_override_larger_than_what_is_read_is_not_written() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let dir = std::env::temp_dir().join(format!("agogica-large-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
         let points = Value::Array(vec![Value::Float(0.5); MAX_FILE_LEN as usize / 4]);
         let changes = Table::from_iter([("pointer.points".to_string(), points)]);
-        let e = write_override("-not-a-name", &changes).unwrap_err();
-        assert!(e.contains("larger than"), "{e}");
+        let refused = write_override(&dir, "x", &changes);
+        let left = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(refused.unwrap_err().contains("larger than"));
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn an_override_takes_the_place_of_a_link_and_is_not_written_through_it() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let dir = std::env::temp_dir().join(format!("agogica-write-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (path, victim) = (override_path(&dir, "x"), dir.join("victim"));
+        fs::write(&victim, "secret").unwrap();
+        std::os::unix::fs::symlink(&victim, &path).unwrap();
+        let r = assign(&configured(), &args(&["pointer.sens=0.5"])).unwrap();
+        let written = write_override(&dir, "x", &r.changes);
+        // Read as an override is, which follows no link.
+        let read_back = read(&path, false).map(changes_of);
+        let victim = fs::read_to_string(&victim);
+        // Without a change, the override goes.
+        let removed = write_override(&dir, "x", &Table::new());
+        let left = path.exists();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(written, Ok(()));
+        assert_eq!(read_back.unwrap(), Ok(r.changes));
+        assert_eq!(victim.unwrap(), "secret");
+        assert_eq!((removed, left), (Ok(()), false));
     }
 
     #[test]
