@@ -1,10 +1,12 @@
 # What must evaluate: settings with and without each part, and the options' documentation.
-# And what must not: the settings that the module's assertions refuse.
+# And what must not: the settings that the module's assertions refuse. And what must not
+# build: a settings file that `agogica check` refuses.
 {
   lib,
   nixos,
   nixosOptionsDoc,
   runCommand,
+  testers,
   agogica,
 }:
 
@@ -80,6 +82,16 @@ let
   keyboardLink = "/dev/agogica/x/%i/keyboard";
   pointerUnit = "dev-agogica-x-%i-pointer.device";
   keyboardUnit = "dev-agogica-x-%i-keyboard.device";
+  # A key of a curve without its mode: the options take it, and the settings file does not.
+  # It is built here to fail, and leaves the log of its build.
+  # written without being run, 2026-12-28; remove this line once it has passed
+  badSettings =
+    testers.testBuildFailure
+      (system {
+        devices.x = device "0001" "0002" // {
+          pointer.accel = 1;
+        };
+      }).environment.etc."agogica/x.toml".source;
   docs = nixosOptionsDoc {
     options = { inherit ((nixos ../nixos/module.nix).options.services) agogica; };
   };
@@ -169,4 +181,7 @@ assert lib.assertMsg (
 assert lib.assertMsg (
   (unit "a-b" (device "0001" "0002")).bindsTo == [ "dev-agogica-a\\x2db-%i-pointer.device" ]
 ) "the unit of a link is not named with the name of the device escaped";
-runCommand "agogica-eval" { } "ln -s ${docs.optionsJSON} $out"
+runCommand "agogica-eval" { inherit badSettings; } ''
+  grep -F 'pointer.accel: needs pointer.mode' $badSettings/testBuildFailure.log
+  ln -s ${docs.optionsJSON} $out
+''
