@@ -56,7 +56,11 @@ fn set_up(dev: &RawDevice) -> Result<(), String> {
 fn caps_of(dev: &RawDevice) -> Caps {
     Caps {
         keys: dev.supported_keys().into_iter().flatten().collect(),
-        axes: dev.supported_relative_axes().into_iter().flatten().collect(),
+        axes: dev
+            .supported_relative_axes()
+            .into_iter()
+            .flatten()
+            .collect(),
     }
 }
 
