@@ -417,7 +417,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         }
         if !waiting {
             log(format_args!(
-                "a key of the device is down, waiting for its release before grabbing"
+                "a key is held down; waiting for its release before grabbing the device"
             ));
         }
         waiting = true;
@@ -512,7 +512,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                     live = Live::from(&next.settings);
                     current = next;
                 }
-                Err(e) => log(format_args!("keeping current settings: {e}")),
+                Err(e) => log(format_args!("keeping the current settings: {e}")),
             }
         }
         // Both nodes are read before a frame of either counts, as the frames count in the

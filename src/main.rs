@@ -159,7 +159,8 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
         .command("completions");
 
     let name = device(dir);
-    let node = positional::<String>("DEVNODE");
+    let node = positional::<String>("DEVNODE")
+        .help("event node of the pointer, e.g. /dev/input/event5");
     let keyboard = long("keyboard")
         .help("the node of the keyboard that is part of the same device, to serve with it")
         .argument::<String>("PATH")
@@ -196,7 +197,7 @@ fn resolve(name: &str) -> Result<config::Resolved, String> {
     let resolved = config::resolve(name)?;
     if let Some(why) = &resolved.ignored {
         eprintln!(
-            "agogica: the temporary changes are invalid and not in force, and `agogica reset {name}` removes them: {why}"
+            "agogica: ignoring invalid temporary changes (`agogica reset {name}` removes them): {why}"
         );
     }
     Ok(resolved)

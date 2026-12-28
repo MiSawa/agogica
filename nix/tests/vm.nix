@@ -335,6 +335,7 @@ testers.runNixOSTest {
         reloaded(su("alice", "agogica reset test scroll.step"), BASE)
 
     with subtest("an override with keys is passed over as a whole, and agogica try refuses keys"):
+        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         machine.succeed("printf '[pointer]\\nsens = 0.5\\n[keys]\\nBTN_LEFT = \"KEY_A\"\\n' > /run/agogica/test.toml")
         logged(since, unit, "temporary changes ignored")
@@ -343,7 +344,7 @@ testers.runNixOSTest {
         machine.succeed("agogica show test | grep -x 'test: no temporary changes'")
         machine.succeed(su("alice", "agogica reset test"))
         status, out = machine.execute(su("alice", "agogica try test keys.BTN_LEFT=KEY_A") + " 2>&1")
-        assert status != 0 and "keys come from the configuration only" in out, (status, out)
+        assert status != 0 and "keys can only be set in the configuration" in out, (status, out)
         machine.succeed("test ! -e /run/agogica/test.toml")
 
     with subtest("an invalid override falls back to the base, and agogica try starts from the base"):
@@ -553,9 +554,12 @@ testers.runNixOSTest {
         assert moved("move 100 0", **keyed) == [[12, 0]]
 
     with subtest("a switch that takes grabKeyboard from a plugged device, and one that gives it back, serve the device under the other template"):
+        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         machine.succeed(f"{base}/specialisation/plain/bin/switch-to-configuration test")
         plain = served(since, "with-keys", keyed["phys"])
+        # Its keys are bound to keys of the keyboard, which is not grabbed now.
+        logged(since, plain, "the binding of KEY_F1 can never fire: no grabbed node has the key; a key of the keyboard node needs grabKeyboard")
         machine.wait_until_fails(f"systemctl is-active {combo}", timeout=SOON)
         assert moved("move 100 0", **keyed) == [[12, 0]]
         since = cursor()

@@ -29,7 +29,7 @@ let
         );
         default = null;
         description = ''
-          Unset is no acceleration, and the keys of a curve may not be set.
+          When unset, there is no acceleration and curve keys must not be set.
           `linear`: Raw Accel "Linear" in gain mode. The gain (slope of output speed) is 1
           up to `offset`, then rises by `2 * accel` per count/ms, up to `cap`.
           `accel = 0` is no acceleration. `accel` and `offset` must be set.
@@ -66,14 +66,14 @@ let
         Unset is 0.
       '';
       angle_y = number "Like `angle_x`, for the direction of vertical counts.";
-      accel = number "Linear, must be set: gain growth per count/ms (0 or more).";
+      accel = number "Linear, must be set: half the gain growth per count/ms (0 or more).";
       offset = number "Linear, must be set: speed in counts/ms below which there is no acceleration.";
       cap = number "Linear: highest gain (at least 1). Unset for no cap.";
       step = number "Lut, must be set: spacing of the points in counts/ms.";
       points = lib.mkOption {
         type = lib.types.nullOr (lib.types.listOf lib.types.number);
         default = null;
-        description = "Lut, must be set: output speeds, at least 2, starting at 0 and never decreasing.";
+        description = "Lut, must be set: output speeds, from 2 to 1024 of them, starting at 0 and never decreasing.";
       };
     };
   };
@@ -81,7 +81,7 @@ let
   pointerOption = lib.mkOption {
     type = pointerType;
     default = { };
-    description = "How motion moves the cursor. Unset passes it through unchanged. `agogica show <name> --format nix` prints the settings in force to paste here.";
+    description = "How motion moves the cursor. When unset, motion passes through unchanged. `agogica show <name> --format nix` prints the settings in force to paste here.";
   };
 
   whole =
@@ -160,8 +160,8 @@ let
       `hold`, `tap` names a key to press and release when the key is let go within
       `tap_ms` milliseconds (200 when unset, from 0 to 10000) and before the motion
       made one notch. These settings are read when the device is grabbed, and
-      `agogica try` does not change them. A name that is not known, or a set without
-      `hold` or `toggle`, fails the build.
+      `agogica try` does not change them. An unknown name, or a set without `hold` or
+      `toggle`, fails the build.
     '';
     type = lib.types.attrsOf (
       lib.types.either lib.types.str (
@@ -286,7 +286,7 @@ let
       keys = lib.optional keyboard (unit "keys");
     in
     {
-      description = "Pointer curve for ${name} (%I)";
+      description = "agogica for ${name} (%I)";
       bindsTo = [ (unit "pointer") ];
       requisite = keys;
       unitConfig.StopPropagatedFrom = keys;
@@ -356,7 +356,7 @@ let
 in
 {
   options.services.agogica = {
-    enable = lib.mkEnableOption "per-device pointer acceleration curves (agogica)";
+    enable = lib.mkEnableOption "agogica, which gives each mouse or trackball its own acceleration curve, key bindings and scroll modes";
     package = lib.mkOption {
       type = lib.types.package;
       default = pkgs.callPackage ../drv/agogica.nix { };
@@ -390,12 +390,12 @@ in
           options = {
             vendor = lib.mkOption {
               type = hex4;
-              example = "0782";
+              example = "1234";
               description = "USB/Bluetooth vendor id, 4 hex digits (udevadm info -a: ATTRS{id/vendor}).";
             };
             product = lib.mkOption {
               type = hex4;
-              example = "001b";
+              example = "abcd";
               description = "Product id, 4 hex digits (ATTRS{id/product}).";
             };
             grabKeyboard = lib.mkOption {

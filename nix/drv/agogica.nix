@@ -22,7 +22,7 @@ rustPlatform.buildRustPackage {
     installShellCompletion --cmd agogica --zsh completion.zsh
   '';
   meta = {
-    description = "Per-device pointer acceleration curve for evdev relative pointers";
+    description = "Per-device acceleration curve, key bindings and scroll modes for Linux mice and trackballs";
     mainProgram = "agogica";
     platforms = lib.platforms.linux;
   };

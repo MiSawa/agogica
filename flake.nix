@@ -1,5 +1,5 @@
 {
-  description = "Per-device pointer acceleration curves for Linux mice and trackballs";
+  description = "Per-device acceleration curve, key bindings and scroll modes for Linux mice and trackballs";
 
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
