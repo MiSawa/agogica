@@ -247,7 +247,9 @@ pub struct Scroll {
     /// The high-resolution units that are not sent yet: the fraction that was cut off,
     /// and what a snap mode holds back of an axis that it does not send.
     rest: [f64; 2],
-    /// The units sent that do not make a notch yet.
+    /// The units sent that do not make a notch yet. No reset takes them: a reader of the
+    /// notches stays in step with a reader of the units only while every unit that was
+    /// sent counts towards a notch.
     in_notch: [i64; 2],
     /// None until the first frame of a snap mode, which starts it as the mode says.
     snap: Option<Snap>,
@@ -257,9 +259,11 @@ pub struct Scroll {
 }
 
 impl Scroll {
-    /// As when a mode is entered: without the remainder of the motion before.
+    /// As when a mode is entered: without the remainder of the motion before, and with
+    /// what was sent of a notch.
     pub fn reset(&mut self) {
         *self = Scroll {
+            in_notch: self.in_notch,
             healed: self.healed,
             ..Scroll::default()
         };
@@ -445,17 +449,41 @@ mod tests {
     }
 
     #[test]
-    fn after_idle_ms_without_motion_scrolling_starts_from_nothing() {
+    fn after_idle_ms_without_motion_the_fraction_is_gone_and_the_notch_goes_on() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let mut s = Scroll::default();
         let down = |s: &mut Scroll, t_ms| frame(s, 16.0, Mode::Scroll, t_ms, (0.0, 1.0));
         assert_eq!(down(&mut s, 1000), [(Y_HI, -7)]);
         assert_eq!(down(&mut s, 1299), [(Y_HI, -8)]);
         assert_eq!(down(&mut s, 1400), [(Y_HI, -7)]);
+        // Without the half unit that was left.
         assert_eq!(down(&mut s, 1700), [(Y_HI, -7)]);
-        assert_eq!((s.rest, s.in_notch), ([0.0, -0.5], [0, -7]));
-        // As does entering a mode.
+        // As when a mode is entered.
         s.reset();
         assert_eq!(down(&mut s, 1710), [(Y_HI, -7)]);
+        // The 36 units that were sent still count: 90 more pass the notch.
+        assert_eq!(
+            frame(&mut s, 16.0, Mode::Scroll, 1720, (0.0, 12.0)),
+            [(Y_HI, -90), (Y, -1)]
+        );
+    }
+
+    #[test]
+    fn nudges_with_idle_time_between_them_send_the_notches_that_their_units_make() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        // 14 counts are 112 units, which is short of a notch every time.
+        let mut s = Scroll::default();
+        let (mut units, mut notches) = (0, 0);
+        for nudge in 1..=1000 {
+            for (axis, value) in frame(&mut s, 15.0, Mode::ScrollY, nudge * 301, (0.0, 14.0)) {
+                match axis {
+                    Y_HI => units += value,
+                    _ => notches += value,
+                }
+            }
+        }
+        assert_eq!(units, -112_000);
+        assert!((units - notches * NOTCH).abs() < NOTCH, "{notches}");
     }
 
     #[test]

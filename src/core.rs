@@ -169,16 +169,16 @@ impl Core {
 
     /// Takes the settings as they were read again, which they are for a change of any
     /// device's: nothing changes unless what a frame needs of them has. When it has,
-    /// everything that was worked out under the old ones resets, as when the daemon has
-    /// just started: the remainder of the motion, the time of the last frame, and all
-    /// that scrolling keeps. The keys stay, and with them the active mode: the bindings
-    /// are those of the start, and `Keys` follows which keys of the device are down.
+    /// everything that was worked out under the old ones resets: the remainder of the
+    /// motion, the time of the last frame, and what scrolling keeps, as when a mode is
+    /// entered. The keys stay, and with them the active mode: the bindings are those of
+    /// the start, and `Keys` follows which keys of the device are down.
     pub fn reload(&mut self, settings: &DeviceConfig) {
         let next = Live::from(settings);
         if next != self.live {
             self.live = next;
             self.acc = Accelerator::default();
-            self.scroll = Scroll::default();
+            self.scroll.reset();
         }
     }
 
@@ -275,6 +275,7 @@ pub fn route(
 mod tests {
     use super::*;
     use crate::pointer::PointerConfig;
+    use crate::scroll::ScrollConfig;
     use evdev::MiscCode;
     use std::io;
 
@@ -478,6 +479,7 @@ mod tests {
 
     #[test]
     fn a_held_mode_takes_the_calibrated_motion_from_the_pointer() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         // The key counts before the motion of its frame. 30 counts are two notches.
         let read = [
@@ -493,13 +495,14 @@ mod tests {
             [[(WHEEL_HI, -240), (WHEEL, -2)]]
         );
         assert_eq!(feed(&mut core, &[(Y, 30), (SYN, 0)], &[]), [[(Y, 60)]]);
-        // The remainder is gone when the mode is entered again.
+        // The 8 units of one hold count towards the notch in the next: who reads the
+        // notches stays in step with who reads the units.
         let read = [(MIDDLE, 1), (Y, 1), (SYN, 0), (MIDDLE, 0), (Y, 1), (SYN, 0)];
         feed(&mut core, &read, &[]);
         let read = [(MIDDLE, 1), (Y, 14), (SYN, 0), (Y, 1), (SYN, 0)];
         assert_eq!(
             feed(&mut core, &read, &[]),
-            [vec![(WHEEL_HI, -112)], vec![(WHEEL_HI, -8), (WHEEL, -1)]]
+            [vec![(WHEEL_HI, -112), (WHEEL, -1)], vec![(WHEEL_HI, -8)]]
         );
     }
 
@@ -539,33 +542,50 @@ mod tests {
 
     #[test]
     fn what_is_left_of_the_motion_stays_while_the_active_mode_does() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = |mode| Binding::Hold {
             mode,
             tap: None,
             tap_ms: Binding::TAP_MS,
         };
-        let mut core = core_with(Bindings::from([
+        let keys = Bindings::from([
             (KeyCode::BTN_LEFT, hold(Mode::ScrollX)),
             (KeyCode::BTN_RIGHT, hold(Mode::ScrollY)),
             (KeyCode::BTN_MIDDLE, Binding::Toggle(Mode::ScrollY)),
-        ]));
-        // 14 counts and 1 make a notch.
-        let a_notch = [vec![(WHEEL_HI, -112)], vec![(WHEEL_HI, -8), (WHEEL, -1)]];
+        ]);
+        // A count is 7.5 units.
+        let scroll = ScrollConfig {
+            step: 16.0,
+            ..ScrollConfig::DEFAULT
+        };
+        let settings = DeviceConfig {
+            keys,
+            scroll,
+            ..DeviceConfig::DEFAULT
+        };
+        let mut core = Core::new(&settings, &caps(&[], &[]), &caps(&[], &[]));
+        // The half unit that the first count leaves comes with the second.
+        let with_the_half = [[(WHEEL_HI, -7)], [(WHEEL_HI, -8)]];
         // LEFT is released under RIGHT, which was pressed after it and stays active.
         let read = [
             (LEFT, 1),
             (SYN, 0),
             (RIGHT, 1),
-            (Y, 14),
+            (Y, 1),
             (SYN, 0),
             (LEFT, 0),
             (Y, 1),
             (SYN, 0),
         ];
-        assert_eq!(feed(&mut core, &read, &[]), a_notch);
+        assert_eq!(feed(&mut core, &read, &[]), with_the_half);
         // RIGHT is released over a toggled mode that is the same as its own.
-        let read = [(MIDDLE, 1), (Y, 14), (SYN, 0), (RIGHT, 0), (Y, 1), (SYN, 0)];
-        assert_eq!(feed(&mut core, &read, &[]), a_notch);
+        let read = [(MIDDLE, 1), (Y, 1), (SYN, 0), (RIGHT, 0), (Y, 1), (SYN, 0)];
+        assert_eq!(feed(&mut core, &read, &[]), with_the_half);
+        // The half is gone once the mode was left: MIDDLE leaves it and enters it again.
+        let read = [(Y, 1), (SYN, 0), (MIDDLE, 0), (MIDDLE, 1), (SYN, 0)];
+        assert_eq!(feed(&mut core, &read, &[]), [[(WHEEL_HI, -7)]]);
+        let read = [(MIDDLE, 0), (MIDDLE, 1), (Y, 1), (SYN, 0)];
+        assert_eq!(feed(&mut core, &read, &[]), [[(WHEEL_HI, -7)]]);
     }
 
     #[test]
@@ -712,6 +732,7 @@ mod tests {
 
     #[test]
     fn a_reload_resets_the_motion_and_leaves_the_held_mode() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollSnapY,
             tap: None,
@@ -722,12 +743,12 @@ mod tests {
         let read = [(MIDDLE, 1), (X, 40), (SYN, 0), (Y, 1), (SYN, 0)];
         assert_eq!(feed(&mut core, &read, &[]).len(), 2);
         core.reload(&DeviceConfig::DEFAULT);
-        // As when the mode is entered: the motion sideways is held back, and a notch
-        // downwards is 120 units from here.
+        // As when the mode is entered: the motion sideways is held back, and the 8 units
+        // that were sent downwards still count towards the notch.
         assert!(feed(&mut core, &[(X, 7), (SYN, 0)], &[]).is_empty());
         assert_eq!(
             feed(&mut core, &[(Y, 14), (SYN, 0)], &[]),
-            [[(WHEEL_HI, -112)]]
+            [[(WHEEL_HI, -112), (WHEEL, -1)]]
         );
         assert_eq!(core.take_healed(), None);
     }

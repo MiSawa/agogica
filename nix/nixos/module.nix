@@ -109,7 +109,8 @@ let
         '';
         idle_ms = nullable (lib.types.ints.between 1 60000) ''
           Milliseconds without motion after which scrolling starts again as when the
-          mode was entered, without what was left of a notch. Unset is 300.
+          mode was entered: a snap mode is back on its axis, or takes one anew. What
+          was scrolled of a notch still counts towards the next. Unset is 300.
         '';
       };
     };
