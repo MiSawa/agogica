@@ -10,35 +10,32 @@ let
   tomlFormat = pkgs.formats.toml { };
   hex4 = lib.types.strMatching "[0-9a-fA-F]{4}";
 
-  number =
-    description:
+  # An option that is unset is null, and its key is left out of the settings file.
+  nullable =
+    type: description:
     lib.mkOption {
-      type = lib.types.nullOr lib.types.number;
+      type = lib.types.nullOr type;
       default = null;
       inherit description;
     };
+  number = nullable lib.types.number;
+  curveMode = lib.types.enum [
+    "linear"
+    "lut"
+  ];
 
   pointerType = lib.types.submodule {
     options = {
-      mode = lib.mkOption {
-        type = lib.types.nullOr (
-          lib.types.enum [
-            "linear"
-            "lut"
-          ]
-        );
-        default = null;
-        description = ''
-          When unset, there is no acceleration and curve keys must not be set.
-          `linear`: Raw Accel "Linear" in gain mode. The gain (slope of output speed) is 1
-          up to `offset`, then rises by `2 * accel` per count/ms, up to `cap`.
-          `accel = 0` is no acceleration. `accel` and `offset` must be set.
-          `lut`: output speeds at 0, `step`, 2 * `step`, ... joined by straight lines.
-          `step` and `points` must be set.
-          Speeds are counts per millisecond, after `calib`; the output is scaled by `sens`.
-          A key that must be set and is not, or a key of another mode, fails the build.
-        '';
-      };
+      mode = nullable curveMode ''
+        When unset, there is no acceleration and curve keys must not be set.
+        `linear`: Raw Accel "Linear" in gain mode. The gain (slope of output speed) is 1
+        up to `offset`, then rises by `2 * accel` per count/ms, up to `cap`.
+        `accel = 0` is no acceleration. `accel` and `offset` must be set.
+        `lut`: output speeds at 0, `step`, 2 * `step`, ... joined by straight lines.
+        `step` and `points` must be set.
+        Speeds are counts per millisecond, after `calib`; the output is scaled by `sens`.
+        A key that must be set and is not, or a key of another mode, fails the build.
+      '';
       sens = number ''
         Output scale: the preference on screen. Applied after the curve, so it does not
         change the speed the curve reads. Unset is 1.
@@ -70,11 +67,10 @@ let
       offset = number "Linear, must be set: speed in counts/ms below which there is no acceleration.";
       cap = number "Linear: highest gain (at least 1). Unset for no cap.";
       step = number "Lut, must be set: spacing of the points in counts/ms.";
-      points = lib.mkOption {
-        type = lib.types.nullOr (lib.types.listOf lib.types.number);
-        default = null;
-        description = "Lut, must be set: output speeds, from 2 to 1024 of them, starting at 0 and never decreasing.";
-      };
+      points = nullable (lib.types.listOf lib.types.number) ''
+        Lut, must be set: output speeds, from 2 to 1024 of them, starting at 0 and never
+        decreasing.
+      '';
     };
   };
 
@@ -83,22 +79,6 @@ let
     default = { };
     description = "How motion moves the cursor. When unset, motion passes through unchanged. `agogica show <name> --format nix` prints the settings in force as an entry of `devices`, or as `default`, to paste into the configuration.";
   };
-
-  whole =
-    low: high: description:
-    lib.mkOption {
-      type = lib.types.nullOr (lib.types.ints.between low high);
-      default = null;
-      inherit description;
-    };
-
-  string =
-    example: description:
-    lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      inherit example description;
-    };
 
   scrollOption = lib.mkOption {
     default = { };
@@ -127,7 +107,7 @@ let
           more than this angle from the axis that a snap mode is snapped to, and it will
           release the other axis and scroll on both. Unset is 35.
         '';
-        idle_ms = whole 1 60000 ''
+        idle_ms = nullable (lib.types.ints.between 1 60000) ''
           Milliseconds without motion after which scrolling starts again as when the
           mode was entered, without what was left of a notch. Unset is 300.
         '';
@@ -156,33 +136,24 @@ let
       `scroll_snap_y` start on their axis and come back to it, and `scroll_snap`
       takes the axis that the motion is along. In the set, `hold` names
       the mode that is in force while the key is held, and `toggle` the mode that each
-      press enters, or leaves when it is in force; a set has one of the two. With
-      `hold`, `tap` names a key to press and release when the key is let go within
-      `tap_ms` milliseconds (200 when unset, from 0 to 10000) and before the motion
-      made one notch. These settings are read when the device is grabbed, and
-      `agogica try` does not change them. An unknown name, or a set without `hold` or
-      `toggle`, fails the build.
+      press enters, or leaves when it is in force; a set has one of the two. A key
+      with `hold` sends nothing itself, and takes over from a toggled mode while it is
+      held. With `hold`, `tap` names a key to press and release when the key is let go
+      within `tap_ms` milliseconds (200 when unset, from 0 to 10000) and before the
+      motion made one notch (`scroll.step`). These settings are read when the device
+      is grabbed, and `agogica try` does not change them. An unknown name, or a set
+      without `hold` or `toggle`, fails the build.
     '';
+    # The manual lists no option of a set that is one side of `either`, so the
+    # description above is what explains these.
     type = lib.types.attrsOf (
       lib.types.either lib.types.str (
         lib.types.submodule {
           options = {
-            hold = string "scroll_y" ''
-              The mode that is in force while the key is held. The key itself sends
-              nothing. Not together with `toggle`.
-            '';
-            toggle = string "scroll" ''
-              The mode that each press of the key enters, or leaves when it is in force.
-              A key with `hold` takes over while it is held.
-            '';
-            tap = string "BTN_MIDDLE" ''
-              With `hold`: the key to press and release when the key is let go within
-              `tap_ms` and before the motion made one notch (`scroll.step`).
-            '';
-            tap_ms = whole 0 10000 ''
-              With `hold`: the milliseconds within which letting go counts for `tap`.
-              Unset is 200.
-            '';
+            hold = nullable lib.types.str "A mode.";
+            toggle = nullable lib.types.str "A mode.";
+            tap = nullable lib.types.str "The name of a key.";
+            tap_ms = nullable (lib.types.ints.between 0 10000) "Milliseconds.";
           };
         }
       )
@@ -294,6 +265,8 @@ let
     name: dev:
     let
       keyboard = dev.grabKeyboard;
+      # The nodes that the instance serves.
+      sides = [ "pointer" ] ++ lib.optional keyboard "keyboard";
       link = side: "/dev/agogica/${name}/%i/${side}";
       # The id needs no escaping, and the name may have a -.
       unit = side: "${utils.escapeSystemdPath "/dev/agogica/${name}"}-%i-${side}.device";
@@ -304,11 +277,7 @@ let
       bindsTo = [ (unit "pointer") ];
       requisite = keyboardUnit;
       unitConfig.StopPropagatedFrom = keyboardUnit;
-      after = [
-        (unit "pointer")
-        "systemd-tmpfiles-setup.service"
-      ]
-      ++ keyboardUnit;
+      after = map unit sides ++ [ "systemd-tmpfiles-setup.service" ];
       restartTriggers = [ config.environment.etc."agogica/${name}.toml".source ];
       # Another program may hold the grab for a while, and each failed start is a restart:
       # do not count them, or the instance would stay failed after five.
@@ -338,11 +307,7 @@ let
         DevicePolicy = "closed";
         # The nodes are only read: the grab and the other requests of evdev ask for no
         # write access, and the daemon opens them for reading.
-        DeviceAllow = [
-          "/dev/uinput rw"
-          "${link "pointer"} r"
-        ]
-        ++ lib.optional keyboard "${link "keyboard"} r";
+        DeviceAllow = [ "/dev/uinput rw" ] ++ map (side: "${link side} r") sides;
         CapabilityBoundingSet = "";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
