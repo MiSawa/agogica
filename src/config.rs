@@ -19,6 +19,8 @@ const MAX_ANGLE_DIFFERENCE: f64 = 45.0;
 /// With numbers up to this and steps down to that, no frame overflows an f64.
 const MAX_NUMBER: f64 = 1e6;
 const MIN_STEP: f64 = 1e-6;
+/// Far more than a curve needs, and few enough to be read in no time.
+const MAX_POINTS: usize = 1024;
 const MIN_SCROLL_STEP: f64 = 0.01;
 const MAX_IDLE_MS: i64 = 60_000;
 const MAX_TAP_MS: i64 = 10_000;
@@ -99,11 +101,14 @@ fn number(v: &Value, key: &str) -> Result<f64, String> {
 }
 
 /// Takes the number at `key` out of the table, so that what is left in the end is unknown.
-fn take(t: &mut Table, key: &str, default: Option<f64>) -> Result<f64, String> {
-    match t.remove(key) {
-        Some(v) => number(&v, key),
-        None => default.ok_or_else(|| format!("{key}: missing")),
-    }
+fn take(t: &mut Table, key: &str, default: f64) -> Result<f64, String> {
+    t.remove(key).map_or(Ok(default), |v| number(&v, key))
+}
+
+/// The same for a key that the curve of `mode` cannot do without.
+fn required(t: &mut Table, key: &str, mode: &str) -> Result<f64, String> {
+    let missing = || format!("{key}: must be set for mode {mode}");
+    number(&t.remove(key).ok_or_else(missing)?, key)
 }
 
 /// A whole number of `range`, which a length of time in ms is.
@@ -120,13 +125,13 @@ fn whole(v: &Value, key: &str, range: RangeInclusive<i64>) -> Result<u32, String
 
 /// A factor, 1 when it is left out.
 fn factor(t: &mut Table, key: &str) -> Result<f64, String> {
-    let x = take(t, key, Some(1.0))?;
+    let x = take(t, key, 1.0)?;
     ensure(x > 0.0, key, "must be positive")?;
     Ok(x)
 }
 
 fn angle(t: &mut Table, key: &str) -> Result<f64, String> {
-    let x = take(t, key, Some(0.0))?;
+    let x = take(t, key, 0.0)?;
     ensure(
         x.abs() <= MAX_ANGLE,
         key,
@@ -164,9 +169,9 @@ impl PointerConfig {
         let curve = match mode.as_deref() {
             None => Curve::Identity,
             Some("linear") => {
-                let accel = take(t, "accel", None)?;
+                let accel = required(t, "accel", "linear")?;
                 ensure(accel >= 0.0, "accel", "must not be negative")?;
-                let offset = take(t, "offset", None)?;
+                let offset = required(t, "offset", "linear")?;
                 ensure(offset >= 0.0, "offset", "must not be negative")?;
                 let cap = t.remove("cap").map(|v| number(&v, "cap")).transpose()?;
                 ensure(
@@ -177,7 +182,7 @@ impl PointerConfig {
                 Curve::Linear { accel, offset, cap }
             }
             Some("lut") => {
-                let step = take(t, "step", None)?;
+                let step = required(t, "step", "lut")?;
                 ensure(
                     step >= MIN_STEP,
                     "step",
@@ -189,9 +194,14 @@ impl PointerConfig {
                         .map(|p| number(p, "points"))
                         .collect::<Result<Vec<f64>, String>>()?,
                     Some(_) => return Err("points: expected an array".into()),
-                    None => return Err("points: missing".into()),
+                    None => return Err("points: must be set for mode lut".into()),
                 };
                 ensure(points.len() >= 2, "points", "need at least 2 points")?;
+                ensure(
+                    points.len() <= MAX_POINTS,
+                    "points",
+                    &format!("need at most {MAX_POINTS} points"),
+                )?;
                 // From 0 and never down, so none is negative.
                 ensure(points[0] == 0.0, "points", "the first point must be 0")?;
                 ensure(
@@ -267,17 +277,17 @@ impl PointerConfig {
 impl ScrollConfig {
     pub fn from_table(t: &Table) -> Result<ScrollConfig, String> {
         let t = &mut t.clone();
-        let step = take(t, "step", Some(Self::DEFAULT.step))?;
+        let step = take(t, "step", Self::DEFAULT.step)?;
         ensure(
             step >= MIN_SCROLL_STEP,
             "step",
             &format!("must be at least {MIN_SCROLL_STEP}"),
         )?;
-        let window = take(t, "window", Some(Self::DEFAULT.window))?;
+        let window = take(t, "window", Self::DEFAULT.window)?;
         ensure(window >= 1.0, "window", "must be at least 1")?;
-        let snap_angle = take(t, "snap_angle", Some(Self::DEFAULT.snap_angle))?;
+        let snap_angle = take(t, "snap_angle", Self::DEFAULT.snap_angle)?;
         ensure(snap_angle > 0.0, "snap_angle", "must be more than 0 degrees")?;
-        let release_angle = take(t, "release_angle", Some(Self::DEFAULT.release_angle))?;
+        let release_angle = take(t, "release_angle", Self::DEFAULT.release_angle)?;
         // Below 45 degrees: a steady diagonal is no further than that from the axis it is
         // nearer to, and would never release it.
         ensure(
@@ -330,7 +340,14 @@ impl Binding {
     /// meaning yet, so that what comes later can give it one.
     fn from_value(v: &Value) -> Result<Binding, String> {
         let mut t = match v {
-            Value::String(name) => return key_code(name).map(Binding::Key),
+            Value::String(name) => {
+                // A mode alone does not say how it is entered.
+                let hint = match Mode::from_name(name) {
+                    Some(_) => format!("; for a scroll mode write {{ hold = {name:?} }}"),
+                    None => String::new(),
+                };
+                return key_code(name).map(Binding::Key).map_err(|e| e + &hint);
+            }
             Value::Table(t) => t.clone(),
             other => {
                 return Err(format!(
@@ -355,7 +372,7 @@ impl Binding {
                 },
             },
             (None, Some(toggle)) => Binding::Toggle(mode(&toggle, "toggle")?),
-            _ => return Err("expected either hold or toggle".into()),
+            _ => return Err("set exactly one of hold and toggle".into()),
         };
         // What is left is of no binding, or not of this one.
         match t.keys().next() {
@@ -638,7 +655,7 @@ fn tunable_key(text: &str) -> Result<&str, String> {
     match text.split_once('.') {
         Some((part, key)) if PARTS.contains(&part) && !key.is_empty() => Ok(text),
         Some(("keys", _)) => Err(format!(
-            "{text:?}: keys come from the configuration only, and take no temporary change"
+            "{text:?}: keys can only be set in the configuration, not temporarily"
         )),
         _ => Err(format!("{text:?}: expected pointer.KEY or scroll.KEY")),
     }
@@ -906,6 +923,22 @@ mod tests {
             assert_eq!(e, format!("{key}: needs pointer.mode (linear or lut)"));
         }
         assert_eq!(parse("bogus=1").unwrap_err(), "\"bogus\": unknown key");
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn a_curve_has_at_most_1024_points_and_says_what_its_mode_lacks() {
+        let lut = |n: usize| parse(&format!("mode='lut'\nstep=1\npoints={:?}", vec![0; n]));
+        assert!(lut(1024).is_ok());
+        assert_eq!(lut(1025).unwrap_err(), "points: need at most 1024 points");
+        for (lacking, message) in [
+            ("mode='linear'\naccel=1", "offset: must be set for mode linear"),
+            ("mode='linear'\noffset=1", "accel: must be set for mode linear"),
+            ("mode='lut'\npoints=[0,1]", "step: must be set for mode lut"),
+            ("mode='lut'\nstep=1", "points: must be set for mode lut"),
+        ] {
+            assert_eq!(parse(lacking).unwrap_err(), message);
+        }
     }
 
     #[test]
@@ -1224,7 +1257,7 @@ mod tests {
             ),
             (
                 &["pointer.step"],
-                "the changes that are left are not valid without those keys: pointer.step: missing",
+                "the changes that are left are not valid without those keys: pointer.step: must be set for mode lut",
             ),
         ] {
             assert_eq!(unassign(&r, &args(keys)).unwrap_err(), message);
@@ -1370,11 +1403,13 @@ mod tests {
         assert!(device("[keys]").unwrap().keys.is_empty());
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_binding_without_a_meaning_is_refused() {
         let no_key = "is not the name of a key (such as BTN_SIDE or KEY_HOME)";
         let no_mode = "expected one of scroll, scroll_x, scroll_y, scroll_snap, scroll_snap_x, scroll_snap_y, got";
-        let neither = "expected either hold or toggle";
+        let neither = "set exactly one of hold and toggle";
+        let as_mode = "; for a scroll mode write { hold = \"scroll_y\" }";
         let whole = "tap_ms: must be a whole number from 0 to 10000";
         for (value, message) in [
             ("{ tap = 'BTN_MIDDLE' }", neither.into()),
@@ -1390,6 +1425,7 @@ mod tests {
                 "\"tap_ms\": unknown key".into(),
             ),
             ("'HOME'", format!("\"HOME\" {no_key}")),
+            ("'scroll_y'", format!("\"scroll_y\" {no_key}{as_mode}")),
             ("'key_home'", format!("\"key_home\" {no_key}")),
             ("''", format!("\"\" {no_key}")),
             (
@@ -1599,7 +1635,8 @@ BTN_TASK = { toggle = 'scroll_x' }
             unassign(&r, &args(&["scroll.step"])).unwrap_err(),
             "scroll.step has no temporary change"
         );
-        let refused = "\"keys.BTN_SIDE\": keys come from the configuration only, and take no temporary change";
+        let refused =
+            "\"keys.BTN_SIDE\": keys can only be set in the configuration, not temporarily";
         assert_eq!(
             assign(&r, &args(&["keys.BTN_SIDE=KEY_HOME"])).unwrap_err(),
             refused
