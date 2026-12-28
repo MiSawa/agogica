@@ -71,6 +71,8 @@ pub struct Core {
     /// The codes of the wheel axes of the device whose high-resolution axis only the
     /// clone has, each with the code of that axis.
     add_hi_res: Vec<(u16, u16)>,
+    /// By node: the events that have had no SYN_REPORT yet.
+    pending: [Vec<InputEvent>; 2],
 }
 
 fn time_us(ev: &InputEvent) -> u64 {
@@ -99,15 +101,14 @@ impl Core {
     /// that came before it, whichever node was read first, and before the motion of its
     /// own time, as it does before the motion of its own frame.
     ///
-    /// A read is of whole frames, as the kernel gives a node's events up to a SYN_REPORT
-    /// and `daemon::run` reads until there are no more. What follows the last SYN_REPORT
-    /// is thrown away: the kernel ran over it between two reads, and says so next.
+    /// A frame that a read ends in the middle of waits for its SYN_REPORT.
     ///
     /// SYN_DROPPED says that the kernel threw events away. The rest of that read is
     /// thrown away too, and the keys are set by the state that is read after every frame
     /// of this round has counted, which is newer than all of them: reading it also
     /// removes the key events that the kernel still has queued. The keys that changed
-    /// unseen go through the bindings as the others do.
+    /// unseen go through the bindings as the others do. The frames that wait are thrown
+    /// away, of both nodes: a key event in one is older than the state.
     pub fn feed(
         &mut self,
         live: &Live,
@@ -129,10 +130,10 @@ impl Core {
                 dropped = dropped.max(Some(time_us(&read[at])));
                 read.truncate(at);
             }
-            let mut events = Vec::new();
+            let events = &mut self.pending[node];
             for ev in read {
                 if is_sync(&ev, SynchronizationCode::SYN_REPORT) {
-                    frames.push((time_us(&ev), node == POINTER, std::mem::take(&mut events)));
+                    frames.push((time_us(&ev), node == POINTER, std::mem::take(events)));
                 } else if ev.event_type() == EventType::KEY
                     || (node == POINTER && ev.event_type() != EventType::SYNCHRONIZATION)
                 {
@@ -148,6 +149,7 @@ impl Core {
             out.extend(self.frame(live, t_us, events));
         }
         if let Some(t_us) = dropped {
+            self.pending = Default::default();
             self.acc.reset_timing();
             let mut keys = Vec::new();
             self.keys.sync(&key_state()?, t_us, &mut keys);
@@ -352,7 +354,6 @@ mod tests {
             .collect()
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_frame_passes_with_its_motion_curved_and_no_times() {
         let mut core = Core::default();
@@ -362,8 +363,21 @@ mod tests {
             &[],
         );
         assert_eq!(frames, [[(LEFT, 1), (WHEEL, -1), (X, 6)]]);
-        // What a read ends in the middle of is lost, and nothing else.
-        assert_eq!(feed(&mut core, &[(X, -1), (SYN, 0)], &[]), [[(X, -2)]]);
+        // What a read ends in the middle of goes on in the next.
+        assert_eq!(feed(&mut core, &[(X, -1), (SYN, 0)], &[]), [[(X, -4)]]);
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn a_frame_split_over_two_reads_counts_once_whole() {
+        let mut core = Core::default();
+        feed(&mut core, &[(LEFT, 1), (SYN, 0)], &[]);
+        assert!(feed(&mut core, &[(X, 3), (LEFT, 0)], &[]).is_empty());
+        assert_eq!(
+            feed(&mut core, &[(X, -1), (SYN, 0)], &[]),
+            [[(LEFT, 0), (X, 4)]]
+        );
+        assert_eq!(feed(&mut core, &[(X, 1), (SYN, 0)], &[]), [[(X, 2)]]);
     }
 
     #[test]
@@ -600,6 +614,10 @@ mod tests {
             feed(&mut core, &[(DROPPED, 0), (SYN, 0)], &[KeyCode::KEY_A]),
             [[(LEFT, 0)]]
         );
+        // A key in the frame that waits on the keyboard is older than the state.
+        feed_node(&mut core, KEYBOARD, &[(F1, 1)], &[]);
+        assert!(feed(&mut core, &[(DROPPED, 0), (SYN, 0)], &[KeyCode::KEY_A]).is_empty());
+        assert!(feed_node(&mut core, KEYBOARD, &[(SYN, 0)], &[]).is_empty());
         // A drop on the keyboard takes the state of both as well.
         assert_eq!(
             feed_node(&mut core, KEYBOARD, &[(DROPPED, 0)], &[KeyCode::BTN_LEFT]),
