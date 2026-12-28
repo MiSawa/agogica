@@ -114,7 +114,7 @@ let
         window = number ''
           The distance over which a snap mode reads the direction of the motion, in
           counts after `pointer.calib`, from 1 to 1000000: motion further back than this
-          counts for little. A larger window is slower to snap and to release. Unset is 60.
+          counts for little. A larger window is slower to snap and to release. Unset is 30.
         '';
         snap_angle = number ''
           Degrees from an axis, more than 0 and less than 45, and less than

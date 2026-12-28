@@ -1234,7 +1234,7 @@ mod tests {
     fn scroll_has_defaults_and_ranges() {
         let default = ScrollConfig {
             step: 15.0,
-            window: 60.0,
+            window: 30.0,
             snap_angle: 15.0,
             release_angle: 35.0,
             idle_ms: 300,

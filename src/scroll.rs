@@ -77,11 +77,58 @@ impl ScrollConfig {
     /// Every key at its default, as without `[scroll]`.
     pub const DEFAULT: ScrollConfig = ScrollConfig {
         step: 15.0,
-        window: 60.0,
+        window: 30.0,
         snap_angle: 15.0,
         release_angle: 35.0,
         idle_ms: 300,
     };
+}
+
+/// A snap mode counts the motion for the direction in steps of this part of `window`,
+/// each axis by itself. A jitter of one count that cancels itself does not make a step
+/// while the step is more than a count, which is for a window above 16: fine enough
+/// for the angles, and 1.875 counts at the default window.
+const QUANTA_IN_WINDOW: f64 = 16.0;
+/// The part of `window` that a snap mode without an axis of its own waits for before
+/// it decides: a quarter, which is half a notch at the defaults.
+const DECIDED_AFTER: f64 = 0.25;
+
+/// What a frame needs of a `ScrollConfig`, worked out once, so that a frame costs no tan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScrollTransform {
+    /// The high-resolution units that one calibrated count makes.
+    units: f64,
+    idle_us: u64,
+    window: f64,
+    /// The step in which a snap mode counts the motion for the direction.
+    quantum: f64,
+    /// The path after which a snap mode without an axis of its own decides.
+    decided_after: f64,
+    /// The tangents of `snap_angle` and `release_angle`: the motion across an axis for
+    /// one along it.
+    snap: f64,
+    release: f64,
+}
+
+impl From<&ScrollConfig> for ScrollTransform {
+    fn from(c: &ScrollConfig) -> Self {
+        ScrollTransform {
+            units: f64::from(NOTCH) / c.step,
+            idle_us: u64::from(c.idle_ms) * 1000,
+            window: c.window,
+            quantum: c.window / QUANTA_IN_WINDOW,
+            decided_after: c.window * DECIDED_AFTER,
+            snap: c.snap_angle.to_radians().tan(),
+            release: c.release_angle.to_radians().tan(),
+        }
+    }
+}
+
+impl ScrollTransform {
+    /// The notches that a path of calibrated counts makes.
+    pub fn notches(&self, counts: f64) -> f64 {
+        counts * self.units / f64::from(NOTCH)
+    }
 }
 
 /// The units of a high-resolution axis in one notch.
@@ -98,15 +145,6 @@ pub const WHEELS: [(RelativeAxisCode, RelativeAxisCode); 2] = [
         RelativeAxisCode::REL_WHEEL_HI_RES,
     ),
 ];
-
-/// A snap mode counts the motion for the direction in steps of this part of `window`,
-/// each axis by itself. A jitter of one count that cancels itself does not make a step
-/// while the step is more than a count, which is for a window above 16: fine enough
-/// for the angles, and 3.75 counts at the default window.
-const QUANTA_IN_WINDOW: f64 = 16.0;
-/// The part of `window` that a snap mode without an axis of its own waits for before
-/// it decides: a quarter, which is one notch at the defaults.
-const DECIDED_AFTER: f64 = 0.25;
 
 /// The axes that a snap mode sends.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -147,20 +185,19 @@ impl Snap {
     /// back is left after this motion.
     fn frame(
         &mut self,
-        c: &ScrollConfig,
+        t: &ScrollTransform,
         home: Option<usize>,
         u: [f64; 2],
         waiting: [f64; 2],
     ) -> ([bool; 2], f64) {
-        let quantum = c.window / QUANTA_IN_WINDOW;
         let moved = [0, 1].map(|i: usize| {
             self.part[i] += u[i];
-            let whole = (self.part[i] / quantum).trunc() * quantum;
+            let whole = (self.part[i] / t.quantum).trunc() * t.quantum;
             self.part[i] -= whole;
             whole.abs()
         });
         let travel = moved[0] + moved[1];
-        let fade = (-travel / c.window).exp();
+        let fade = (-travel / t.window).exp();
         self.sums = [0, 1].map(|i: usize| self.sums[i] * fade + moved[i]);
         self.travel += travel;
         // Level sums tell no direction, as before the first step of either: then the
@@ -168,17 +205,17 @@ impl Snap {
         let level = self.sums[0] == self.sums[1];
         let by = if level { waiting } else { self.sums };
         let lead = if by[0] > by[1] { 0 } else { 1 };
-        // The tangent of an angle is the motion across the axis for one along it. The
-        // sums are multiplied by it and not divided, so that no motion gives a NaN.
+        // The sum along an axis is multiplied by the tangent, and the other not divided
+        // by it, so that no motion gives a NaN.
         let across = |axis: usize| self.sums[1 - axis];
-        let limit = |axis: usize, degrees: f64| degrees.to_radians().tan() * self.sums[axis];
+        let limit = |axis: usize, tan: f64| tan * self.sums[axis];
         let to = home.unwrap_or(lead);
         self.sent = match self.sent {
-            Sent::Undecided if self.travel < c.window * DECIDED_AFTER => Sent::Undecided,
-            Sent::Undecided if across(lead) > limit(lead, c.release_angle) => Sent::Free,
+            Sent::Undecided if self.travel < t.decided_after => Sent::Undecided,
+            Sent::Undecided if across(lead) > limit(lead, t.release) => Sent::Free,
             Sent::Undecided => Sent::Only(lead),
-            Sent::Only(axis) if across(axis) > limit(axis, c.release_angle) => Sent::Free,
-            Sent::Free if across(to) < limit(to, c.snap_angle) => Sent::Only(to),
+            Sent::Only(axis) if across(axis) > limit(axis, t.release) => Sent::Free,
+            Sent::Free if across(to) < limit(to, t.snap) => Sent::Only(to),
             same => same,
         };
         let sent = match self.sent {
@@ -212,27 +249,26 @@ impl Scroll {
     /// Adds the wheel events that the calibrated motion `(ux, uy)` at `t_us` makes in `mode`.
     pub fn frame(
         &mut self,
-        c: &ScrollConfig,
+        t: &ScrollTransform,
         mode: Mode,
         t_us: u64,
         (ux, uy): (f64, f64),
         out: &mut Vec<InputEvent>,
     ) {
-        let idle_us = u64::from(c.idle_ms) * 1000;
         if self
             .last_us
-            .is_some_and(|last| t_us.saturating_sub(last) >= idle_us)
+            .is_some_and(|last| t_us.saturating_sub(last) >= t.idle_us)
         {
             self.reset();
         }
         self.last_us = Some(t_us);
         // The ball rolled down scrolls down: REL_Y counts downwards and REL_WHEEL upwards.
-        let moved = [ux, -uy].map(|u| u * f64::from(NOTCH) / c.step);
+        let moved = [ux, -uy].map(|u| u * t.units);
         let (home, snaps) = mode.axis();
         let (sent, fade) = if snaps {
             let waiting = [0, 1].map(|i: usize| (self.rest[i] + moved[i]).abs());
-            let snap = self.snap.get_or_insert_with(|| Snap::start(c.window, home));
-            let (sent, fade) = snap.frame(c, home, [ux, uy], waiting);
+            let snap = self.snap.get_or_insert_with(|| Snap::start(t.window, home));
+            let (sent, fade) = snap.frame(t, home, [ux, uy], waiting);
             (sent, Some(fade))
         } else {
             ([home != Some(1), home != Some(0)], None)
@@ -300,7 +336,7 @@ mod tests {
         u: (f64, f64),
     ) -> Vec<(RelativeAxisCode, i32)> {
         let mut out = Vec::new();
-        s.frame(c, mode, t_ms * 1000, u, &mut out);
+        s.frame(&ScrollTransform::from(c), mode, t_ms * 1000, u, &mut out);
         out.iter()
             .map(|ev| {
                 assert_eq!(ev.event_type(), EventType::RELATIVE);

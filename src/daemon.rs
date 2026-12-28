@@ -1,7 +1,7 @@
 use crate::accel::{Accelerator, PointerTransform};
 use crate::config::{self, DeviceConfig};
 use crate::keys::{Binding, Bindings, Keys};
-use crate::scroll::{Mode, NOTCH, Scroll, ScrollConfig, WHEELS};
+use crate::scroll::{Mode, NOTCH, Scroll, ScrollTransform, WHEELS};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{
@@ -17,14 +17,14 @@ const EVIOCSCLOCKID: libc::c_ulong = 0x4004_45a0;
 /// What a frame needs of the settings that a reload may change.
 struct Live {
     pointer: PointerTransform,
-    scroll: ScrollConfig,
+    scroll: ScrollTransform,
 }
 
 impl From<&DeviceConfig> for Live {
     fn from(c: &DeviceConfig) -> Self {
         Live {
             pointer: PointerTransform::from(&c.pointer),
-            scroll: c.scroll.clone(),
+            scroll: ScrollTransform::from(&c.scroll),
         }
     }
 }
@@ -142,7 +142,7 @@ impl Core {
             }
             Some(mode) => {
                 let (ux, uy) = live.pointer.calibrated(dx as f64, dy as f64);
-                self.keys.moved(ux.hypot(uy) / live.scroll.step);
+                self.keys.moved(live.scroll.notches(ux.hypot(uy)));
                 self.scroll
                     .frame(&live.scroll, mode, t_us, (ux, uy), &mut out);
             }
