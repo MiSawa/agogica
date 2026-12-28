@@ -20,9 +20,10 @@ pub const MAX_FILE_LEN: u64 = 1 << 16;
 const MAX_ANGLE: f64 = 180.0;
 /// Past this the two axes come close to one line, and at 90 they are one.
 const MAX_ANGLE_DIFFERENCE: f64 = 45.0;
-/// With numbers up to this and steps down to that, no frame overflows an f64.
+/// With numbers up to this, and those that must be positive down to that, no frame
+/// overflows an f64, and each is a decimal that Nix reads back from `show --format nix`.
 const MAX_NUMBER: f64 = 1e6;
-const MIN_STEP: f64 = 1e-6;
+const MIN_POSITIVE: f64 = 1e-6;
 /// Far more than a curve needs, and few enough to be read in no time.
 const MAX_POINTS: usize = 1024;
 const MIN_SCROLL_STEP: f64 = 0.01;
@@ -102,7 +103,11 @@ fn whole(v: &Value, key: &str, range: RangeInclusive<i64>) -> Result<u32, String
 /// A factor, 1 when it is left out.
 fn factor(t: &mut Table, key: &str) -> Result<f64, String> {
     let x = take(t, key, 1.0)?;
-    ensure(x > 0.0, key, "must be positive")?;
+    ensure(
+        x >= MIN_POSITIVE,
+        key,
+        &format!("must be at least {MIN_POSITIVE:e}"),
+    )?;
     Ok(x)
 }
 
@@ -136,9 +141,9 @@ fn curve(t: &mut Table, mode: Option<&str>) -> Result<Curve, String> {
         Some("lut") => {
             let step = required(t, "step", "lut")?;
             ensure(
-                step >= MIN_STEP,
+                step >= MIN_POSITIVE,
                 "step",
-                &format!("must be at least {MIN_STEP:e}"),
+                &format!("must be at least {MIN_POSITIVE:e}"),
             )?;
             let points = match t.remove("points") {
                 Some(Value::Array(a)) => {
@@ -234,9 +239,9 @@ impl ScrollConfig {
         ensure(window >= 1.0, "window", "must be at least 1")?;
         let snap_angle = take(t, "snap_angle", Self::DEFAULT.snap_angle)?;
         ensure(
-            snap_angle > 0.0,
+            snap_angle >= MIN_POSITIVE,
             "snap_angle",
-            "must be more than 0 degrees",
+            &format!("must be at least {MIN_POSITIVE:e} degrees"),
         )?;
         let release_angle = take(t, "release_angle", Self::DEFAULT.release_angle)?;
         // Below 45 degrees: a steady diagonal is no further than that from the axis it is
@@ -540,6 +545,7 @@ mod tests {
 
     #[test]
     fn rejects_bad_input() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let ok = "mode='linear'\nsens=1\naccel=0.1\noffset=1\n";
         assert!(parse(ok).is_ok());
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,2,2,3]").is_ok());
@@ -556,8 +562,11 @@ mod tests {
             ("accel=-inf\noffset=1", "accel: must be finite"),
             ("accel=0.1\noffset=nan", "offset: must be finite"),
             ("accel=0.1\noffset=1\ncap=inf", "cap: must be finite"),
-            ("sens=-1\naccel=0.1\noffset=1", "sens: must be positive"),
-            ("sens=0\naccel=0.1\noffset=1", "sens: must be positive"),
+            (
+                "sens=-1\naccel=0.1\noffset=1",
+                "sens: must be at least 1e-6",
+            ),
+            ("sens=0\naccel=0.1\noffset=1", "sens: must be at least 1e-6"),
             ("accel=-0.1\noffset=1", "accel: must not be negative"),
             ("accel=0.1\noffset=-1", "offset: must not be negative"),
             ("accel=0.1\noffset=1\ncap=0.5", "cap: must be at least 1"),
@@ -616,6 +625,19 @@ mod tests {
             );
         }
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,1]\nsens_x=2").is_ok());
+    }
+
+    #[test]
+    fn a_factor_is_at_least_a_millionth() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        for key in ["sens", "sens_x", "sens_y", "calib", "calib_x", "calib_y"] {
+            assert!(parse(&format!("{key}=1e-6")).is_ok(), "{key}");
+            // 1e-310 is a number that Nix does not read back.
+            for small in ["9.9e-7", "1e-310", "0", "-1"] {
+                let e = parse(&format!("{key}={small}")).unwrap_err();
+                assert_eq!(e, format!("{key}: must be at least 1e-6"), "{small}");
+            }
+        }
     }
 
     #[test]
@@ -797,6 +819,7 @@ mod tests {
 
     #[test]
     fn scroll_has_defaults_and_ranges() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let default = ScrollConfig {
             step: 15.0,
             window: 30.0,
@@ -815,7 +838,7 @@ mod tests {
             "idle_ms = 60000",
             "window = 1",
             "window = 1e6",
-            "snap_angle = 1e-9\nrelease_angle = 2e-9",
+            "snap_angle = 1e-6\nrelease_angle = 2e-6",
             "snap_angle = 44.8\nrelease_angle = 44.9",
             "snap_angle = 34.9",
             "release_angle = 15.1",
@@ -826,7 +849,7 @@ mod tests {
             assert_eq!(flat.len(), ok.lines().count(), "{ok}");
         }
         let whole = "scroll.idle_ms: must be a whole number from 1 to 60000";
-        let snap = "scroll.snap_angle: must be more than 0 degrees";
+        let snap = "scroll.snap_angle: must be at least 1e-6 degrees";
         let release = "scroll.release_angle: must be more than snap_angle and less than 45 degrees";
         for (bad, message) in [
             ("step = 0.009", "scroll.step: must be at least 0.01"),
@@ -845,6 +868,7 @@ mod tests {
             ("window = inf", "scroll.window: must be finite"),
             ("snap_angle = 0", snap),
             ("snap_angle = -15", snap),
+            ("snap_angle = 9.9e-7", snap),
             ("snap_angle = 44\nrelease_angle = 45", release),
             ("release_angle = 45", release),
             ("snap_angle = nan", "scroll.snap_angle: must be finite"),
