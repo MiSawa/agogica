@@ -68,7 +68,7 @@ pub struct Keys {
     holds: Vec<Hold>,
     toggled: Option<Mode>,
     /// The taps that wait for their release.
-    tapped: Vec<KeyCode>,
+    tapped: AttributeSet<KeyCode>,
 }
 
 fn key_event(key: KeyCode, value: i32) -> InputEvent {
@@ -100,11 +100,14 @@ impl Keys {
     /// waits for its release. Two may hold the same one, which is pressed with the first
     /// of them and released with the last.
     fn held(&self, key: KeyCode) -> bool {
-        let sends = |down: KeyCode| match self.bindings.get(&down) {
-            Some(bound) => *bound == Binding::Key(key),
-            None => down == key,
-        };
-        self.tapped.contains(&key) || self.down.iter().any(sends)
+        let sends = |down: KeyCode| self.bound(down) == Binding::Key(key);
+        self.tapped.contains(key) || self.down.iter().any(sends)
+    }
+
+    /// What `key` is bound to, which is itself when `[keys]` does not name it.
+    fn bound(&self, key: KeyCode) -> Binding {
+        let bound = self.bindings.get(&key).copied();
+        bound.unwrap_or(Binding::Key(key))
     }
 
     /// Takes one key event of the device, at `t_us`, and adds what the clone gets for it.
@@ -114,8 +117,7 @@ impl Keys {
         if self.down.contains(key) == (value == 1) {
             return;
         }
-        let bound = self.bindings.get(&key).copied();
-        let bound = bound.unwrap_or(Binding::Key(key));
+        let bound = self.bound(key);
         let was_held = bound.output().is_some_and(|to| self.held(to));
         match value {
             0 => self.down.remove(key),
@@ -123,7 +125,8 @@ impl Keys {
             _ => {}
         }
         match (bound, value) {
-            (Binding::Key(to), 0 | 1) if self.held(to) == was_held => {}
+            // A press or a release shows at the end, if it changes what the clone holds.
+            (Binding::Key(_), 0 | 1) => {}
             (Binding::Key(to), _) => out.push(key_event(to, value)),
             (Binding::Hold { mode, .. }, 1) => self.holds.push(Hold {
                 key,
@@ -139,10 +142,7 @@ impl Keys {
                 let hold = self.holds.remove(i);
                 let quick = t_us.saturating_sub(hold.since_us) <= u64::from(tap_ms) * 1000;
                 if let Some(tap) = tap.filter(|_| quick && hold.whole && hold.travelled < 1.0) {
-                    self.tapped.push(tap);
-                    if !was_held {
-                        out.push(key_event(tap, 1));
-                    }
+                    self.tapped.insert(tap);
                 }
             }
             // Not on a repeat, which would leave the mode again.
@@ -150,6 +150,12 @@ impl Keys {
                 self.toggled = (self.toggled != Some(mode)).then_some(mode);
             }
             _ => {}
+        }
+        if let Some(to) = bound.output() {
+            let held = self.held(to);
+            if held != was_held {
+                out.push(key_event(to, held as i32));
+            }
         }
     }
 
@@ -171,8 +177,7 @@ impl Keys {
     /// Adds the releases of the taps. They go in a frame of their own, after the one with
     /// the presses: a press and a release in one frame may be read as no press.
     pub fn release_taps(&mut self, out: &mut Vec<InputEvent>) {
-        while !self.tapped.is_empty() {
-            let tap = self.tapped.remove(0);
+        for tap in std::mem::take(&mut self.tapped).iter() {
             if !self.held(tap) {
                 out.push(key_event(tap, 0));
             }
