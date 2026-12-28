@@ -9,7 +9,8 @@ use evdev::{
     SynchronizationCode,
 };
 use std::ffi::CString;
-use std::io;
+use std::fmt;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::UNIX_EPOCH;
 
@@ -173,6 +174,12 @@ impl Core {
     }
 }
 
+/// A line for the journal. Not `eprintln!`, which panics when stderr cannot be written:
+/// the device would be gone for a line that nobody reads.
+fn log(line: fmt::Arguments) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
 fn errno() -> io::Error {
     io::Error::last_os_error()
 }
@@ -319,11 +326,11 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     }
     let inotify = unsafe { OwnedFd::from_raw_fd(inotify) };
     if !watch(&inotify) {
-        eprintln!("cannot watch {} yet: {}", config::RUN_DIR, errno());
+        log(format_args!("cannot watch {} yet: {}", config::RUN_DIR, errno()));
     }
     let mut current = config::resolve(name)?;
     if let Some(why) = &current.ignored {
-        eprintln!("temporary changes ignored: {why}");
+        log(format_args!("temporary changes ignored: {why}"));
     }
     let mut live = Live::from(&current.settings);
     // As they are at the start, also after a reload: the clone's keys are made for them.
@@ -338,7 +345,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         devs.push(RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?);
     }
     if !is_relative_pointer(&devs[POINTER]) {
-        eprintln!("{path} is not a relative pointer, leaving it alone");
+        log(format_args!("{path} is not a relative pointer, leaving it alone"));
         return Ok(());
     }
     for dev in &devs {
@@ -350,7 +357,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     // An error of a node: ENODEV is how the unplugging of the device shows.
     let gone = |what: &str, e: io::Error| match e.raw_os_error() {
         Some(libc::ENODEV) => {
-            eprintln!("device is gone, exiting");
+            log(format_args!("device is gone, exiting"));
             Ok(())
         }
         _ => Err(format!("{what}: {e}")),
@@ -370,7 +377,9 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             }
         }
         if !waiting {
-            eprintln!("a key of the device is down, waiting for its release before grabbing");
+            log(format_args!(
+                "a key of the device is down, waiting for its release before grabbing"
+            ));
         }
         waiting = true;
         unsafe { libc::poll(fds.as_mut_ptr(), devs.len() as libc::nfds_t, -1) };
@@ -397,7 +406,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     if let (Some(dev), Some(path)) = (devs.get(KEYBOARD), keyboard) {
         let clone = keyboard_clone_of(dev, &format!("agogica {name} keyboard"));
         clones.push(clone.map_err(|e| format!("uinput: {e}"))?);
-        eprintln!("grabbed {path}, serving as \"agogica {name} keyboard\"");
+        log(format_args!("grabbed {path}, serving as \"agogica {name} keyboard\""));
     }
     let has = |axis| {
         let axes = devs[POINTER].supported_relative_axes();
@@ -405,10 +414,10 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     };
     let lacking = WHEELS.iter().filter(|(_, high)| wheels && !has(*high));
     let add_hi_res = lacking.map(|(low, high)| (low.0, high.0)).collect();
-    eprintln!(
+    log(format_args!(
         "grabbed {path}, serving as \"agogica {name}\" with the {}",
         current.state()
-    );
+    ));
 
     let mut core = Core {
         keys: Keys::new(bindings),
@@ -431,15 +440,15 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                     if next.ignored != current.ignored
                         && let Some(why) = &next.ignored
                     {
-                        eprintln!("temporary changes ignored: {why}");
+                        log(format_args!("temporary changes ignored: {why}"));
                     }
                     if (&next.settings, next.state()) != (&current.settings, current.state()) {
-                        eprintln!("settings reloaded: {}", next.state());
+                        log(format_args!("settings reloaded: {}", next.state()));
                     }
                     live = Live::from(&next.settings);
                     current = next;
                 }
-                Err(e) => eprintln!("keeping current settings: {e}"),
+                Err(e) => log(format_args!("keeping current settings: {e}")),
             }
         }
         // The keyboard first: a key counts before the motion that was read with it, as it
