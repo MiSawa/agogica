@@ -688,6 +688,24 @@ mod tests {
         assert_eq!(feed_round(&mut core, reads, &[]), [[(A, 1)], [(A, 0)]]);
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn drops_on_both_nodes_in_one_round_set_the_keys_once() {
+        let mut core = Core::default();
+        let asked = std::cell::Cell::new(0);
+        let key_state = || -> io::Result<AttributeSet<KeyCode>> {
+            asked.set(asked.get() + 1);
+            Ok([KeyCode::KEY_A].iter().collect())
+        };
+        let reads = [vec![at(1, (DROPPED, 0))], vec![at(2, (DROPPED, 0))]];
+        let frames = core
+            .feed(&Live::from(&double()), reads, key_state)
+            .unwrap();
+        let frames: Vec<Event> = frames.concat().iter().map(plain).collect();
+        assert_eq!(frames, [(A, 1)]);
+        assert_eq!(asked.get(), 1);
+    }
+
     #[test]
     fn a_reload_starts_the_motion_afresh_and_leaves_the_held_mode() {
         let hold = Binding::Hold {
