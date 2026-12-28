@@ -412,6 +412,7 @@ testers.runNixOSTest {
         machine.succeed("mkdir /tmp/other", "printf '#!/bin/sh\\ntouch /tmp/ran\\n' > /tmp/other/agogica", "chmod +x /tmp/other/agogica")
         for typed, line in [
             ("agogica sh|w", "agogica show "),
+            ("agogica show te|", "agogica show test "),
             ("agogica show test --f|", "agogica show test --format "),
             ("agogica try test pointer.ac|", "agogica try test pointer.accel="),
             ("agogica reset test pointer.of|", "agogica reset test pointer.offset "),

@@ -549,6 +549,7 @@ mod tests {
         for (keys, start) in [
             ("step=1\npoints=[1]", "points: need at least 2 points"),
             ("step=0\npoints=[0,2]", "step: must be at least 1e-6"),
+            ("step=1\npoints=[0,nan]", "points: must be finite"),
             ("step=1\npoints=[1,2]", "points: the first point must be 0"),
             ("step=1\npoints=[0,4,2]", "points: must not decrease"),
         ] {
@@ -837,6 +838,10 @@ mod tests {
                 "tap: expected the name of a key".into(),
             ),
             ("{ hold = 'pan' }", format!("hold: {no_mode} \"pan\"")),
+            (
+                "{ toggle = 'KEY_HOME' }",
+                format!("toggle: {no_mode} \"KEY_HOME\""),
+            ),
             ("{ hold = 'scroll', tap_ms = -1 }", whole.into()),
             ("{ hold = 'scroll', tap_ms = 10001 }", whole.into()),
             (
