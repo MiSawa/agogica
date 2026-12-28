@@ -335,7 +335,6 @@ testers.runNixOSTest {
         reloaded(su("alice", "agogica reset test scroll.step"), BASE)
 
     with subtest("an override with keys is passed over as a whole, and agogica try refuses keys"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         machine.succeed("printf '[pointer]\\nsens = 0.5\\n[keys]\\nBTN_LEFT = \"KEY_A\"\\n' > /run/agogica/test.toml")
         logged(since, unit, "temporary changes ignored")
@@ -554,7 +553,6 @@ testers.runNixOSTest {
         assert moved("move 100 0", **keyed) == [[12, 0]]
 
     with subtest("a switch that takes grabKeyboard from a plugged device, and one that gives it back, serve the device under the other template"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         machine.succeed(f"{base}/specialisation/plain/bin/switch-to-configuration test")
         plain = served(since, "with-keys", keyed["phys"])

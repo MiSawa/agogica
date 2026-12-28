@@ -947,7 +947,6 @@ mod tests {
         })
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn the_frames_of_two_nodes_count_in_the_order_of_their_times() {
         let hold = Binding::Hold {
@@ -984,7 +983,6 @@ mod tests {
         );
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn after_a_drop_the_frames_already_read_of_the_other_node_count() {
         let mut core = Core::default();
@@ -995,7 +993,6 @@ mod tests {
         assert_eq!(feed_round(&mut core, reads, &[]), [[(A, 1)], [(A, 0)]]);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_reload_starts_the_motion_afresh_and_leaves_the_held_mode() {
         let hold = Binding::Hold {

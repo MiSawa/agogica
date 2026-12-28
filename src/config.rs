@@ -918,7 +918,6 @@ mod tests {
         assert_eq!(parse("bogus=1").unwrap_err(), "\"bogus\": unknown key");
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_curve_has_at_most_1024_points_and_says_what_its_mode_lacks() {
         let lut = |n: usize| parse(&format!("mode='lut'\nstep=1\npoints={:?}", vec![0; n]));
@@ -972,7 +971,6 @@ mod tests {
         }
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn only_a_small_regular_file_is_read() {
         let dir = std::env::temp_dir().join(format!("agogica-read-{}", std::process::id()));
@@ -1090,7 +1088,6 @@ mod tests {
         );
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn the_error_of_a_settings_file_is_plain_text_after_its_path() {
         let name = format!("agogica-plain-{}.toml", std::process::id());
@@ -1106,7 +1103,6 @@ mod tests {
         );
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn try_writes_no_inline_table_which_an_override_may_not_have() {
         let r = assign(&configured(), &args(&LUT)).unwrap();
@@ -1169,7 +1165,6 @@ mod tests {
         assert!(assign(&configured(), &args(&["pointer.mode=lut"])).is_err());
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_base_without_a_mode_takes_one_as_a_change_and_gives_it_back_on_reset() {
         let flat = || resolved(DeviceConfig::from_table(&Table::new()).unwrap(), Ok(None));
@@ -1208,7 +1203,6 @@ mod tests {
         assert_eq!(passed_over.settings, flat().base);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn reset_of_keys_puts_those_back_to_the_configured_values() {
         let r = assign(&configured(), &args(&["pointer.sens=0.5", "pointer.cap=5"])).unwrap();
@@ -1230,7 +1224,6 @@ mod tests {
         }
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn reset_of_a_changed_mode_takes_the_changes_to_its_curve_along() {
         let r = assign(&configured(), &args(&LUT)).unwrap();
@@ -1296,7 +1289,6 @@ mod tests {
         DeviceConfig::from_table(&s.parse().unwrap())
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn scroll_has_defaults_and_ranges() {
         let default = ScrollConfig {
@@ -1394,7 +1386,6 @@ mod tests {
         assert!(device("[keys]").unwrap().keys.is_empty());
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_binding_without_a_meaning_is_refused() {
         let no_key = "is not the name of a key (such as BTN_SIDE or KEY_HOME)";
@@ -1602,7 +1593,6 @@ BTN_TASK = { toggle = 'scroll_x' }
         );
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn try_and_reset_take_the_keys_of_scroll_and_refuse_those_of_keys() {
         let r = assign(
@@ -1665,7 +1655,6 @@ BTN_TASK = { toggle = 'scroll_x' }
         }
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn names_are_restricted() {
         assert!(valid_name("mx-ergo") && valid_name("test_1"));

@@ -478,7 +478,6 @@ mod tests {
         assert_eq!(s.rest, [0.00012, -0.00012]);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn what_an_event_cannot_carry_is_dropped_and_not_sent_later() {
         let huge = f64::from(i32::MAX) * 1e12;
@@ -496,7 +495,6 @@ mod tests {
         assert_eq!(s.in_notch, [7, 0]);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_state_that_is_no_number_starts_again_after_one_frame() {
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
@@ -741,7 +739,6 @@ mod tests {
         assert_eq!(released(2.0), (frames, units));
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn extreme_windows_angles_and_motions_leave_numbers() {
         let huge = f64::from(i32::MAX) * 1e12;

@@ -104,7 +104,6 @@ assert lib.assertMsg (evaluates "x" {
 assert lib.assertMsg (evaluates "default" {
   default = { inherit scroll keys; };
 }) "a default with scroll and keys does not evaluate";
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   refusals {
     devices = {
@@ -119,12 +118,10 @@ assert refused "same vendor and product" {
   devices.a = device "abcd" "0001";
   devices.b = device "ABCD" "0001";
 };
-# written without being run, 2026-12-28; remove this line once it has passed
 assert refused "longer than 61" { devices.${lib.strings.replicate 62 "c"} = device "0001" "0002"; };
 assert refused "may not start with -" { devices."-a" = device "0001" "0002"; };
 assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002");
   bindsTo == [ pointerUnit ]
@@ -142,7 +139,6 @@ assert lib.assertMsg (
   && given "AGOGICA_TEMPLATE" rules == [ "agogica-x" ]
   && given "[.]AGOGICA_DEVICE" rules == [ ]
 ) "a device without grabKeyboard is not served by its node alone";
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002" // { grabKeyboard = true; });
   bindsTo == [ pointerUnit ]

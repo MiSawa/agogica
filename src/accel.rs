@@ -118,7 +118,6 @@ mod tests {
         })
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_carry_that_is_no_number_is_gone_after_one_frame() {
         let t = transform(FLAT);
