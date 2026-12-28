@@ -49,26 +49,21 @@ fn lay(under: &mut Table, mode: Option<&Value>, over: Table) {
     under.extend(over);
 }
 
-/// The keys of some tables in one, each as `table.key`: the form in which the temporary
-/// changes are kept, and in which `try` and `reset` name a key.
-fn dotted<S: AsRef<str>>(parts: impl IntoIterator<Item = (S, Table)>) -> Table {
-    let mut flat = Table::new();
-    for (part, table) in parts {
-        let part = part.as_ref();
-        for (key, v) in table {
-            flat.insert(format!("{part}.{key}"), v);
+/// The changes that an override file holds: the keys of its `[pointer]` and `[scroll]`,
+/// each as `table.key`, as the temporary changes are kept and as `try` and `reset` name
+/// a key.
+pub fn changes_of(file: Table) -> Result<Table, String> {
+    let mut changes = Table::new();
+    for (part, table) in file {
+        match table {
+            Value::Table(table) if PARTS.contains(&part.as_str()) => {
+                let keys = table.into_iter();
+                changes.extend(keys.map(|(key, v)| (format!("{part}.{key}"), v)));
+            }
+            _ => return Err("expected [pointer] and [scroll] tables and nothing else".into()),
         }
     }
-    flat
-}
-
-/// The changes that an override file holds: the keys of its `[pointer]` and `[scroll]`.
-pub fn changes_of(file: Table) -> Result<Table, String> {
-    let tables = file.into_iter().map(|(part, table)| match table {
-        Value::Table(table) if PARTS.contains(&part.as_str()) => Ok((part, table)),
-        _ => Err("expected [pointer] and [scroll] tables and nothing else".to_string()),
-    });
-    Ok(dotted(tables.collect::<Result<Vec<_>, _>>()?))
+    Ok(changes)
 }
 
 impl Resolved {
