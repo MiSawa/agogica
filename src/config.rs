@@ -23,8 +23,6 @@ const MAX_ANGLE_DIFFERENCE: f64 = 45.0;
 /// With numbers up to this and steps down to that, no frame overflows an f64.
 const MAX_NUMBER: f64 = 1e6;
 const MIN_STEP: f64 = 1e-6;
-/// Far more than a curve needs, and few enough to be read in no time.
-const MAX_POINTS: usize = 1024;
 const MIN_SCROLL_STEP: f64 = 0.01;
 const MAX_IDLE_MS: i64 = 60_000;
 const MAX_TAP_MS: i64 = 10_000;
@@ -150,11 +148,6 @@ fn curve(t: &mut Table, mode: Option<&str>) -> Result<Curve, String> {
                 None => return Err("points: must be set for mode lut".into()),
             };
             ensure(points.len() >= 2, "points", "need at least 2 points")?;
-            ensure(
-                points.len() <= MAX_POINTS,
-                "points",
-                &format!("need at most {MAX_POINTS} points"),
-            )?;
             // From 0 and never down, so none is negative.
             ensure(points[0] == 0.0, "points", "the first point must be 0")?;
             ensure(
@@ -682,10 +675,8 @@ mod tests {
     }
 
     #[test]
-    fn a_curve_has_at_most_1024_points_and_says_what_its_mode_lacks() {
-        let lut = |n: usize| parse(&format!("mode='lut'\nstep=1\npoints={:?}", vec![0; n]));
-        assert!(lut(1024).is_ok());
-        assert_eq!(lut(1025).unwrap_err(), "points: need at most 1024 points");
+    fn a_curve_says_what_its_mode_lacks() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         for (lacking, message) in [
             (
                 "mode='linear'\naccel=1",

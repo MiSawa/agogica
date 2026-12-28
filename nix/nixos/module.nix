@@ -68,7 +68,7 @@ let
       cap = number "Linear: highest gain (at least 1). Unset for no cap.";
       step = number "Lut, must be set: spacing of the points in counts/ms.";
       points = nullable (lib.types.listOf lib.types.number) ''
-        Lut, must be set: output speeds, from 2 to 1024 of them, starting at 0 and never
+        Lut, must be set: output speeds, at least 2 of them, starting at 0 and never
         decreasing.
       '';
     };
