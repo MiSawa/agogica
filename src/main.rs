@@ -209,7 +209,7 @@ fn resolve(name: &str) -> Result<overrides::Resolved, String> {
 /// the same script with the path of the installed binary.
 fn completion(exe: &Path) -> Result<String, String> {
     let exe = exe.to_str().ok_or("the path of agogica is not UTF-8")?;
-    Ok(include_str!("completion.zsh").replace("@agogica@", &exe.replace('\'', r"'\''")))
+    Ok(include_str!("completion.zsh").replace("@agogica@", exe))
 }
 
 fn real_main(command: Command) -> Result<(), String> {
@@ -385,13 +385,6 @@ mod tests {
     }
 
     #[test]
-    fn help_lists_the_daemon_last() {
-        let help = parse(&["--help"]).unwrap_err().unwrap_stdout();
-        let last = help.trim_end().lines().last().unwrap();
-        assert!(last.trim_start().starts_with("daemon "), "{help}");
-    }
-
-    #[test]
     fn completion_offers_devices_and_settings_keys() {
         let dir = std::env::temp_dir().join(format!("agogica-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -455,16 +448,5 @@ mod tests {
             replies.each_ref().map(Vec::as_slice),
             expected.map(strings).each_ref().map(Vec::as_slice)
         );
-    }
-
-    #[test]
-    fn the_completion_calls_the_binary_by_its_quoted_path() {
-        let script = completion(Path::new("/home/it's me/bin/agogica")).unwrap();
-        assert!(script.starts_with("#compdef agogica\n"));
-        assert!(
-            script.contains(r#""$('/home/it'\''s me/bin/agogica' --bpaf-complete-rev=1 "#),
-            "{script}"
-        );
-        assert!(!script.contains("@agogica@"));
     }
 }

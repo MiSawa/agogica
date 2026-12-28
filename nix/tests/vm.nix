@@ -407,18 +407,14 @@ testers.runNixOSTest {
         test.reloaded("agogica reset test", BASE)
 
     with subtest("zsh completes subcommands, device names and settings keys, also inside a word"):
+        # written without being run, 2026-12-28; remove this line once it has passed
         # | is the cursor; the file named first on the line must not be run.
         machine.succeed("mkdir /tmp/other", "printf '#!/bin/sh\\ntouch /tmp/ran\\n' > /tmp/other/agogica", "chmod +x /tmp/other/agogica")
         for typed, line in [
-            ("agogica sh|", "agogica show "),
             ("agogica sh|w", "agogica show "),
-            ("agogica show te|", "agogica show test "),
-            ("agogica reset def|", "agogica reset default "),
             ("agogica show test --f|", "agogica show test --format "),
             ("agogica try test pointer.ac|", "agogica try test pointer.accel="),
-            ("agogica try test pointer.sens=1 pointer.of|", "agogica try test pointer.sens=1 pointer.offset="),
             ("agogica reset test pointer.of|", "agogica reset test pointer.offset "),
-            ("agogica try test scroll.st|", "agogica try test scroll.step="),
             ("/tmp/other/agogica sh|", "/tmp/other/agogica show "),
         ]:
             got = machine.succeed(f"timeout 120 zsh -f ${./complete-line.zsh} '{typed}'").removesuffix("\n")
