@@ -52,17 +52,22 @@ let
     BTN_TASK.toggle = "scroll";
   };
   device = vendor: product: { inherit vendor product pointer; };
-  # What the keyboard of a device adds to what its instance may open.
-  keyboard =
+  # What the instance of a device is bound to, may open and runs, and the rules of udev.
+  unit =
     dev:
     let
       c = system { devices.x = dev; };
+      service = c.systemd.services."agogica-x@";
     in
     {
-      inherit (c.systemd.services."agogica-x@".serviceConfig) ExecStart DeviceAllow;
-      rule = lib.hasInfix "agogica/x/keys" c.services.udev.extraRules;
-      unit = c.systemd.services ? "agogica-keys-x";
+      inherit (service) bindsTo after;
+      inherit (service.serviceConfig) ExecStart DeviceAllow;
+      rules = c.services.udev.extraRules;
     };
+  pointerLink = "/dev/agogica/%i/pointer";
+  keysLink = "/dev/agogica/%i/keys";
+  pointerUnit = "dev-agogica-%i-pointer.device";
+  keysUnit = "dev-agogica-%i-keys.device";
   docs = nixosOptionsDoc {
     options = { inherit ((nixos ../nixos/module.nix).options.services) agogica; };
   };
@@ -105,22 +110,52 @@ assert refused "longer than 64" { devices.${lib.strings.replicate 65 "c"} = devi
 assert refused "may not start with -" { devices."-a" = device "0001" "0002"; };
 assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };
+# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
-  with keyboard (device "0001" "0002");
-  !rule
-  && !unit
-  && !lib.hasInfix "--keyboard" ExecStart
+  with unit (device "0001" "0002");
+  bindsTo == [ pointerUnit ]
+  && lib.elem pointerUnit after
+  && lib.hasSuffix " daemon x ${pointerLink}" ExecStart
   &&
     DeviceAllow == [
-      "/dev/input/%i rw"
       "/dev/uinput rw"
+      "${pointerLink} rw"
     ]
-) "a device without grabKeyboard has something of a keyboard";
+  && lib.hasInfix ''ENV{AGOGICA_NAME}="x", ENV{AGOGICA_KEY}="%k"'' rules
+  && !lib.hasInfix "/keys" rules
+) "a device without grabKeyboard is not served by its node alone";
+# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
-  with keyboard (device "0001" "0002" // { grabKeyboard = true; });
-  rule
-  && unit
-  && lib.hasSuffix " /dev/input/%i --keyboard /dev/agogica/x/keys" ExecStart
-  && lib.elem "/dev/agogica/x/keys rw" DeviceAllow
-) "a device with grabKeyboard lacks something of its keyboard";
+  with unit (device "0001" "0002" // { grabKeyboard = true; });
+  bindsTo == [
+    pointerUnit
+    keysUnit
+  ]
+  && lib.all (dep: lib.elem dep after) bindsTo
+  && lib.hasSuffix " daemon x ${pointerLink} --keyboard ${keysLink}" ExecStart
+  &&
+    DeviceAllow == [
+      "/dev/uinput rw"
+      "${pointerLink} rw"
+      "${keysLink} rw"
+    ]
+  && lib.hasInfix ''ENV{AGOGICA_NAME}="x", ENV{AGOGICA_KEY}="$env{.AGOGICA_DEVICE}"'' rules
+  && lib.hasInfix ''SYMLINK+="agogica/$env{.AGOGICA_DEVICE}/keys", TAG+="systemd"'' rules
+) "a device with grabKeyboard is not served by its two nodes";
+# written without being run, 2026-12-28; remove this line once it has passed
+assert lib.assertMsg (
+  with system {
+    devices.x = device "0001" "0002" // {
+      grabKeyboard = true;
+    };
+    default = { };
+  };
+  lib.hasInfix ''ENV{AGOGICA_NAME}="default", ENV{AGOGICA_KEY}="%k"'' services.udev.extraRules
+  && systemd.services."agogica-default@".bindsTo == [ pointerUnit ]
+  && lib.attrNames (lib.filterAttrs (name: _: lib.hasPrefix "agogica-" name) systemd.services) == [
+    "agogica-attach"
+    "agogica-default@"
+    "agogica-x@"
+  ]
+) "the default is not served by the node, or there is a unit besides the instances and agogica-attach";
 runCommand "agogica-eval" { } "ln -s ${docs.optionsJSON} $out"

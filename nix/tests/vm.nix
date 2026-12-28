@@ -37,11 +37,19 @@ testers.runNixOSTest {
               # `collect` sends a release 0.3 s after the press.
               tap_ms = 10000;
             };
-            # Of the fake keyboard, which the instance grabs with the mouse.
+          };
+        };
+        # A mouse whose extra buttons are the keys of a keyboard that is part of it.
+        devices.keyed = {
+          vendor = "12ab";
+          product = "5679";
+          pointer.sens = 0.12;
+          keys = {
             KEY_F1.hold = "scroll_y";
             KEY_F2 = {
               hold = "scroll_y";
               tap = "KEY_X";
+              # `stroke` sends the release at once.
               tap_ms = 10000;
             };
           };
@@ -81,9 +89,10 @@ testers.runNixOSTest {
     FIFO = "/tmp/fake.fifo"
     MOUSE = "test-mouse"
     OTHER = "other-mouse"
-    # The keyboard that is part of the mouse, and one of another mouse of the model.
-    KEYS = "test-keys"
-    STRAY = "stray-keys"
+    # Two devices of the entry `keyed`: one HID device each with a mouse and a keyboard,
+    # whose nodes the kernel names after the device with " Mouse" and " Keyboard".
+    COMBO = "combo"
+    TWIN = "twin"
     SOON = timedelta(seconds=60)
     # Which settings the daemon says are in force.
     BASE = "configured settings"
@@ -115,9 +124,22 @@ testers.runNixOSTest {
         return machine.succeed(f"{TOOLS} node '{name}'").strip()
 
 
+    # written without being run, 2026-12-28; remove this line once it has passed
+    def nodes(name):
+        """The nodes of every device of that name."""
+        found = machine.succeed(f"grep -lx '{name}' /sys/class/input/event*/device/name")
+        return {path.split("/")[4] for path in found.split()}
+
+
+    def key(mouse):
+        """What udev names the instance of the mouse by, once it has: its node, or its device when its keyboard is served with it."""
+        found = f"udevadm info --query=property --property=AGOGICA_KEY --value /dev/input/{node(mouse)}"
+        return machine.wait_until_succeeds(f"{found} | grep .", timeout=SOON).strip()
+
+
     def served(since, name, mouse, source=BASE):
         """Waits until the instance of `name` has grabbed the mouse, and names its unit."""
-        unit = f"agogica-{name}@{node(mouse)}.service"
+        unit = f"agogica-{name}@{key(mouse)}.service"
         logged(since, unit, f'serving as "agogica {name}" with the {source}')
         return unit
 
@@ -132,7 +154,7 @@ testers.runNixOSTest {
 
     def collect(*cmds, fifo=FIFO, phys=MOUSE, virt="agogica test"):
         """What readers of the mouse ("phys") and of its clone ("out") see of the commands."""
-        return json.loads(machine.succeed(f"{TOOLS} collect {fifo} {phys} '{virt}' " + " ".join(f"'{c}'" for c in cmds)))
+        return json.loads(machine.succeed(f"{TOOLS} collect {fifo} '{phys}' '{virt}' " + " ".join(f"'{c}'" for c in cmds)))
 
 
     def moved(*cmds, **kwargs):
@@ -144,7 +166,7 @@ testers.runNixOSTest {
 
 
     def wait_keys(name, down):
-        machine.wait_until_succeeds(f'test "$({TOOLS} keys {name})" = "{json.dumps(down)}"', timeout=SOON)
+        machine.wait_until_succeeds(f"test \"$({TOOLS} keys '{name}')\" = '{json.dumps(down)}'", timeout=SOON)
 
 
     def stroke(usage, fifo):
@@ -169,8 +191,8 @@ testers.runNixOSTest {
     mouse = node(MOUSE)
 
 
-    def main_pid():
-        return machine.succeed(f"systemctl show -p MainPID --value {unit}").strip()
+    def main_pid(of=unit):
+        return machine.succeed(f"systemctl show -p MainPID --value {of}").strip()
 
 
     def reloaded(cmd, source):
@@ -181,7 +203,10 @@ testers.runNixOSTest {
         return out
 
 
-    with subtest("udev starts an instance for the mouse, which does not run as root"):
+    with subtest("udev starts an instance for the mouse by its node, which does not run as root"):
+        # written without being run, 2026-12-28; remove this line once it has passed
+        assert unit == f"agogica-test@{mouse}.service", unit
+        machine.succeed(f"test /dev/agogica/{mouse}/pointer -ef /dev/input/{mouse}")
         user = machine.succeed(f"ps -o user= -p {main_pid()}").strip()
         assert user != "root", user
 
@@ -282,7 +307,7 @@ testers.runNixOSTest {
         assert "  scroll.step  " in shown and '  keys.BTN_RIGHT        "KEY_HOME"\n' in shown, shown
         assert 'BTN_MIDDLE = { hold = "scroll_y"; tap = "BTN_MIDDLE"; tap_ms = 10000; };' in machine.succeed("agogica show test --format nix")
         machine.succeed("agogica show test --format toml > /tmp/shown.toml", "agogica check /tmp/shown.toml", "grep -x 'sens = 0.5' /tmp/shown.toml")
-        assert machine.succeed("agogica list") == "default\ntest\tchanged\n"
+        assert machine.succeed("agogica list") == "default\nkeyed\ntest\tchanged\n"
 
     with subtest("agogica reset with keys puts those back, and removes the override with the last"):
         reloaded(su("alice", "agogica reset test pointer.sens"), TEMP)
@@ -295,7 +320,7 @@ testers.runNixOSTest {
         reloaded(su("alice", "agogica try test pointer.sens=0.5"), TEMP)
         reloaded(su("alice", "agogica reset test"), BASE)
         machine.succeed("agogica show test | grep -x 'test: no temporary changes'")
-        assert machine.succeed("agogica list") == "default\ntest\n"
+        assert machine.succeed("agogica list") == "default\nkeyed\ntest\n"
         assert moved("move 100 0") == [[12, 0]]
         machine.succeed("agogica curve test 50")
         for cmd in ["reset nosuch", "reset nosuch pointer.sens", "show nosuch", "curve nosuch", "try nosuch pointer.sens=1"]:
@@ -330,7 +355,7 @@ testers.runNixOSTest {
         assert moved("move 100 0") == [[12, 0]]
         machine.succeed("agogica show test | grep -x 'test: no temporary changes'")
         machine.succeed("agogica show test 2>&1 >/dev/null | grep -F '`agogica reset test` removes them'")
-        assert machine.succeed("agogica list 2>/dev/null") == "default\ntest\n"
+        assert machine.succeed("agogica list 2>/dev/null") == "default\nkeyed\ntest\n"
         machine.succeed("agogica list 2>&1 >/dev/null | grep -F /run/agogica/test.toml")
         reloaded(su("alice", "agogica try test pointer.sens=0.25"), TEMP)
         assert moved("move 100 0") == [[25, 0]]
@@ -454,56 +479,79 @@ testers.runNixOSTest {
         served(since, "test", MOUSE)
         assert moved("move 100 0") == [[12, 0]]
 
-    with subtest("a keyboard of the same model at another port is left alone, and the mouse is served"):
+    with subtest("the keys of a device's keyboard go through the bindings, and a second reader of the grabbed keyboard sees nothing"):
+        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
-        fake(f"{FIFO}.3", STRAY, "12ab", "5678", phys="fake-2/input1", kind="keyboard")
-        # Its node starts the instance again, which finds that the keyboard is not its own.
-        logged(since, unit, "is not the keyboard side of this device, serving the pointer alone")
-        served(since, "test", MOUSE)
-        machine.succeed(f"test /dev/agogica/test/keys -ef /dev/input/{node(STRAY)}")
-        machine.fail("grep -x 'agogica test keyboard' /sys/class/input/*/name")
-        reader = watching(STRAY, "/tmp/stray")
-        stroke(USAGE_A, f"{FIFO}.3")
-        machine.wait_until_succeeds(f"grep -x '{KEY_A} 0' /tmp/stray", timeout=SOON)
-        assert machine.succeed("cat /tmp/stray") == f"ready\n{KEY_A} 1\n{KEY_A} 0\n"
-        assert moved("move 100 0") == [[12, 0]]
-        machine.succeed(f"systemctl stop {reader}")
-        send("destroy", fifo=f"{FIFO}.3")
-        machine.wait_until_fails("test -e /dev/agogica/test/keys", timeout=SOON)
-
-    with subtest("the keyboard of the mouse is grabbed when it is plugged after the mouse, and its keys go through the bindings"):
-        since = cursor()
-        fake(f"{FIFO}.4", KEYS, "12ab", "5678", phys="fake-1/input1", kind="keyboard")
-        logged(since, unit, 'serving as "agogica test keyboard"')
-        served(since, "test", MOUSE)
-        files = {KEYS: "/tmp/keys-node", "agogica test keyboard": "/tmp/keys-clone", "agogica test": "/tmp/mouse-clone"}
+        fake(f"{FIFO}.3", COMBO, "12ab", "5679", phys="fake-2/input0", kind="combo")
+        keyboard = f"{COMBO} Keyboard"
+        keyed = dict(fifo=f"{FIFO}.3", phys=f"{COMBO} Mouse", virt="agogica keyed")
+        combo = served(since, "keyed", keyed["phys"])
+        logged(since, combo, 'serving as "agogica keyed keyboard"')
+        # The instance is named after the device, by which udev links its two nodes.
+        device = key(keyed["phys"])
+        assert device.startswith("hid") and "-" not in device, device
+        for side, name in [("pointer", keyed["phys"]), ("keys", keyboard)]:
+            machine.succeed(f"test /dev/agogica/{device}/{side} -ef /dev/input/{node(name)}")
+        files = {keyboard: "/tmp/keys-node", "agogica keyed keyboard": "/tmp/keys-clone", "agogica keyed": "/tmp/mouse-clone"}
         readers = [watching(name, out) for name, out in files.items()]
         # KEY_F1 holds scroll_y, in which the motion of the mouse scrolls. The keyboard
         # repeats the key while it is held, and the daemon reads it before the motion.
-        send(f"key {USAGE_F1}", fifo=f"{FIFO}.4")
-        wait_keys(KEYS, [KEY_F1])
-        r = collect("move 0 30")
+        send(f"key {USAGE_F1}", fifo=f"{FIFO}.3")
+        wait_keys(keyboard, [KEY_F1])
+        r = collect("move 0 30", **keyed)
         assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
-        send("key", fifo=f"{FIFO}.4")
-        wait_keys(KEYS, [])
-        assert moved("move 100 0") == [[12, 0]]
+        send("key", fifo=f"{FIFO}.3")
+        wait_keys(keyboard, [])
+        assert moved("move 100 0", **keyed) == [[12, 0]]
         # KEY_F2 taps KEY_X, which the clone of the mouse has, as it is sent by a binding.
-        stroke(USAGE_F2, f"{FIFO}.4")
+        stroke(USAGE_F2, f"{FIFO}.3")
         machine.wait_until_succeeds(f"grep -x '{KEY_X} 0' /tmp/mouse-clone", timeout=SOON)
         # KEY_A is not bound, and comes out of the clone of the keyboard. It is the last
         # that the daemon sends, so the readers have all there is once it is there.
-        stroke(USAGE_A, f"{FIFO}.4")
+        stroke(USAGE_A, f"{FIFO}.3")
         machine.wait_until_succeeds(f"grep -x '{KEY_A} 0' /tmp/keys-clone", timeout=SOON)
         machine.succeed(*(f"systemctl stop {reader}" for reader in readers))
         assert machine.succeed("cat /tmp/mouse-clone") == f"ready\n{KEY_X} 1\n{KEY_X} 0\n"
         assert machine.succeed("cat /tmp/keys-clone") == f"ready\n{KEY_A} 1\n{KEY_A} 0\n"
         # A second reader of the grabbed keyboard sees nothing.
         assert machine.succeed("cat /tmp/keys-node") == "ready\n"
-        # agogica-attach sends a change to every node, which must not restart an instance
-        # that already has its keyboard.
-        pid = main_pid()
+
+    with subtest("a change event of its nodes does not start an instance again"):
+        # written without being run, 2026-12-28; remove this line once it has passed
+        # agogica-attach sends one to every node.
+        pids = main_pid(), main_pid(combo)
         machine.succeed("udevadm trigger --action=change --subsystem-match=input", "udevadm settle")
-        assert main_pid() == pid
+        machine.succeed(f"systemctl is-active {unit} {combo}")
+        assert (main_pid(), main_pid(combo)) == pids
+
+    with subtest("a second device of the model is served on its own, and a key of one holds no mode for the other"):
+        # written without being run, 2026-12-28; remove this line once it has passed
+        clone = node("agogica keyed")
+        pid = main_pid(combo)
+        since = cursor()
+        fake(f"{FIFO}.4", TWIN, "12ab", "5679", phys="fake-3/input0", kind="combo")
+        twin = served(since, "keyed", f"{TWIN} Mouse")
+        logged(since, twin, 'serving as "agogica keyed keyboard"')
+        assert twin != combo and main_pid(combo) == pid, twin
+        # The clones of the two differ in nothing but their nodes.
+        (other,) = nodes("agogica keyed") - {clone}
+        first = dict(keyed, virt=f"/dev/input/{clone}")
+        second = dict(fifo=f"{FIFO}.4", phys=f"{TWIN} Mouse", virt=f"/dev/input/{other}")
+        send(f"key {USAGE_F1}", fifo=f"{FIFO}.4")
+        wait_keys(f"{TWIN} Keyboard", [KEY_F1])
+        assert moved("move 100 0", **first) == [[12, 0]]
+        r = collect("move 0 30", **second)
+        assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
+        send("key", fifo=f"{FIFO}.4")
+        wait_keys(f"{TWIN} Keyboard", [])
+
+    with subtest("unplugging a device stops its instance, and leaves that of the other of the model"):
+        # written without being run, 2026-12-28; remove this line once it has passed
+        send("destroy", fifo=f"{FIFO}.4")
+        machine.wait_until_fails(f"systemctl is-active {twin}", timeout=SOON)
+        machine.wait_until_fails(f"test -e /sys/class/input/{other}", timeout=SOON)
+        assert main_pid(combo) == pid
+        assert moved("move 100 0", **keyed) == [[12, 0]]
 
     with subtest("destroying the mouse stops the instance and removes the clone"):
         send("destroy")

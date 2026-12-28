@@ -376,8 +376,8 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         eprintln!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
     }
-    // By node. A keyboard that is not there, or is not this device's, is no error: it
-    // may be plugged later, or belong to another device of the model.
+    // By node. A keyboard that is not there, or is not this device's, is no error: the
+    // pointer is served without it.
     let mut devs = vec![dev];
     if let Some(path) = keyboard {
         match keyboard_of(&devs[POINTER], path) {
@@ -399,9 +399,8 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         }
         _ => Err(format!("{what}: {e}")),
     };
-    // The keyboard may go while the pointer stays, and that is an error: the instance is
-    // then started again, and serves the pointer alone. When the whole device is
-    // unplugged, the unit ends with the pointer's node, whatever this returns.
+    // The keyboard may go while the pointer stays, and that is an error. A unit that is
+    // bound to both nodes ends with either, whatever this returns.
     let lost = |node: usize, what: &str, e: io::Error| match e.raw_os_error() {
         Some(libc::ENODEV) if node == KEYBOARD => Err("the keyboard is gone".to_string()),
         _ => gone(what, e),

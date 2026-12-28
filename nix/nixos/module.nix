@@ -2,7 +2,6 @@
   config,
   lib,
   pkgs,
-  utils,
   ...
 }:
 let
@@ -213,123 +212,125 @@ let
       cp ${generated} $out
     '';
 
+  node = ''ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*"'';
   # A node of a plugged device of that vendor and product. Its clones have the same ids.
   ofDevice =
     dev:
     ''DEVPATH!="/devices/virtual/input/*", SUBSYSTEMS=="input", ATTRS{id/vendor}=="${lib.toLower dev.vendor}", ATTRS{id/product}=="${lib.toLower dev.product}"'';
-  # `default` has no keyboard: it could only be found by a vendor and a product.
-  keyboardOf = name: dev: lib.optional (dev.grabKeyboard or false) "/dev/agogica/${name}/keys";
+  # What tells a plugged device from another of its model, the same on each of its nodes;
+  # the last line that matches counts. The interfaces of a USB device are a HID device
+  # each, so the USB device counts over the HID one, and a Bluetooth adapter is a USB
+  # device itself, so the connection counts over both. Each has a line of its own: the
+  # keys of one line that look at parents must all match the same parent. An instance
+  # names the units of its links through %i, so the value has no - and nothing else
+  # that systemd would escape: it is like hid0003:12AB:5678.0001, usb1.5 (the numbers
+  # of the bus and of the device) or bthci0:256. udev does not store a property whose
+  # name starts with a dot, so this one is not left from an earlier event.
+  physical = ''
+    ${node}, SUBSYSTEMS=="hid", ENV{.AGOGICA_DEVICE}="hid$id"
+    ${node}, SUBSYSTEMS=="usb", ATTRS{busnum}=="?*", ATTRS{devnum}=="?*", ENV{.AGOGICA_DEVICE}="usb$attr{busnum}.$attr{devnum}"
+    ${node}, SUBSYSTEMS=="bluetooth", ENV{.AGOGICA_DEVICE}="bt$id"
+  '';
   rule =
     name: dev:
+    let
+      # The key names the instance: the node, or the device when its keyboard is served
+      # with it.
+      key = if dev.grabKeyboard then "$env{.AGOGICA_DEVICE}" else "%k";
+    in
     ''
-      ${node}, ENV{ID_INPUT_MOUSE}=="1", ${ofDevice dev}, ENV{AGOGICA_NAME}="${name}"
+      ${node}, ENV{ID_INPUT_MOUSE}=="1", ${ofDevice dev}, ENV{AGOGICA_NAME}="${name}", ENV{AGOGICA_KEY}="${key}"
     ''
     # The keyboard gets no AGOGICA_NAME, which would start an instance for it as for a
-    # pointer: the instance of the pointer opens it by the link.
+    # pointer: the instance of the pointer is bound to its link.
     + lib.optionalString dev.grabKeyboard ''
-      ${node}, ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1", ${ofDevice dev}, SYMLINK+="agogica/${name}/keys", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-keys-${name}.service"
+      ${node}, ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1", ${ofDevice dev}, ENV{.AGOGICA_DEVICE}=="?*", SYMLINK+="agogica/$env{.AGOGICA_DEVICE}/keys", TAG+="systemd"
     '';
-  node = ''ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*"'';
   rules =
-    # change events keep the properties of the earlier event, so clear the name first.
+    # change events keep the properties of the earlier event, so clear them first.
     ''
-      ${node}, ENV{AGOGICA_NAME}=""
+      ${node}, ENV{AGOGICA_NAME}="", ENV{AGOGICA_KEY}=""
     ''
+    + physical
     + lib.concatStrings (lib.mapAttrsToList rule cfg.devices)
     + lib.optionalString (cfg.default != null) ''
-      ${node}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default"
+      ${node}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default", ENV{AGOGICA_KEY}="%k"
     ''
+    # A node that is named but has no key, as its device could not be told from
+    # another, is not served.
     + ''
-      ${node}, ENV{AGOGICA_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-$env{AGOGICA_NAME}@%k.service"
+      ${node}, ENV{AGOGICA_KEY}!="", SYMLINK+="agogica/$env{AGOGICA_KEY}/pointer", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-$env{AGOGICA_NAME}@$env{AGOGICA_KEY}.service"
     '';
   instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { inherit (cfg) default; };
 
-  service = name: dev: {
-    description = "Pointer curve for ${name} (%I)";
-    bindsTo = [ "dev-input-%i.device" ];
-    after = [
-      "dev-input-%i.device"
-      "systemd-tmpfiles-setup.service"
-    ];
-    restartTriggers = [ config.environment.etc."agogica/${name}.toml".source ];
-    # Another program may hold the grab for a while, and each failed start is a restart:
-    # do not count them, or the instance would stay failed after five.
-    startLimitIntervalSec = 0;
-    serviceConfig = {
-      ExecStart =
-        "${lib.getExe cfg.package} daemon ${name} /dev/input/%i"
-        + lib.concatMapStrings (path: " --keyboard ${path}") (keyboardOf name dev);
-      Restart = "on-failure";
-      # From a second up to ten, so that a start that keeps failing is not tried every second.
-      RestartSec = 1;
-      RestartSteps = 4;
-      RestartMaxDelaySec = 10;
-      # The nodes are root:input and /dev/uinput is root:uinput, opened through the
-      # supplementary groups. PrivateDevices would hide both /dev/input and /dev/uinput
-      # (systemd.exec(5)).
-      DynamicUser = true;
-      SupplementaryGroups = [
-        "input"
-        "uinput"
-      ];
-      DevicePolicy = "closed";
-      DeviceAllow = [
-        "/dev/input/%i rw"
-        "/dev/uinput rw"
-      ]
-      # systemd looks the path up when the instance starts, and passes over one that is
-      # not there: see keysService.
-      ++ map (path: "${path} rw") (keyboardOf name dev);
-      CapabilityBoundingSet = "";
-      NoNewPrivileges = true;
-      ProtectSystem = "strict";
-      ProtectHome = true;
-      PrivateTmp = true;
-      PrivateNetwork = true;
-      IPAddressDeny = "any";
-      RestrictAddressFamilies = "none";
-      RestrictNamespaces = true;
-      RestrictRealtime = true;
-      RestrictSUIDSGID = true;
-      LockPersonality = true;
-      MemoryDenyWriteExecute = true;
-      ProtectKernelModules = true;
-      ProtectKernelLogs = true;
-      ProtectKernelTunables = true;
-      ProtectControlGroups = true;
-      ProtectClock = true;
-      ProtectHostname = true;
-      ProtectProc = "invisible";
-      ProcSubset = "pid";
-      SystemCallArchitectures = "native";
-      SystemCallFilter = [
-        "@system-service"
-        "~@privileged @resources"
-      ];
-      UMask = "0077";
-      # It uses about 3M. A member of overrideGroup chooses what it reads.
-      MemoryMax = "64M";
-    };
-  };
-  # An instance that started before its keyboard was plugged, as when the pointer's node
-  # comes first, cannot open it: it is not in the DeviceAllow that was made at the start.
-  # So the keyboard's node wants this, which starts such an instance again. It stays
-  # active while the link is there: systemd starts a unit that a node wants at every
-  # change event of the node while the unit is not active, and agogica-attach sends
-  # such events. It ends with the link, and so runs again at the next plug.
-  keysService =
-    name:
+  # An instance is bound to the links of the nodes that it serves, which udev makes under
+  # its key: it starts once they are all there, stops when one of them goes, and may open
+  # no other node. systemd looks the links up when the instance starts.
+  service =
+    name: dev:
     let
-      link = "${utils.escapeSystemdPath "/dev/agogica/${name}/keys"}.device";
+      # `default` has no keyboard: it could only be found by a vendor and a product.
+      keyboard = dev.grabKeyboard or false;
+      sides = [ "pointer" ] ++ lib.optional keyboard "keys";
+      link = side: "/dev/agogica/%i/${side}";
+      units = map (side: "dev-agogica-%i-${side}.device") sides;
     in
     {
-      description = "Restart agogica for ${name}, whose keyboard appeared";
-      bindsTo = [ link ];
-      after = [ link ];
+      description = "Pointer curve for ${name} (%I)";
+      bindsTo = units;
+      after = units ++ [ "systemd-tmpfiles-setup.service" ];
+      restartTriggers = [ config.environment.etc."agogica/${name}.toml".source ];
+      # Another program may hold the grab for a while, and each failed start is a restart:
+      # do not count them, or the instance would stay failed after five.
+      startLimitIntervalSec = 0;
       serviceConfig = {
-        Type = "oneshot";
-        RemainAfterExit = true;
-        ExecStart = "${config.systemd.package}/bin/systemctl try-restart --no-block agogica-${name}@*.service";
+        ExecStart =
+          "${lib.getExe cfg.package} daemon ${name} ${link "pointer"}"
+          + lib.optionalString keyboard " --keyboard ${link "keys"}";
+        Restart = "on-failure";
+        # From a second up to ten, so that a start that keeps failing is not tried every second.
+        RestartSec = 1;
+        RestartSteps = 4;
+        RestartMaxDelaySec = 10;
+        # The nodes are root:input and /dev/uinput is root:uinput, opened through the
+        # supplementary groups. PrivateDevices would hide both /dev/input and /dev/uinput
+        # (systemd.exec(5)).
+        DynamicUser = true;
+        SupplementaryGroups = [
+          "input"
+          "uinput"
+        ];
+        DevicePolicy = "closed";
+        DeviceAllow = [ "/dev/uinput rw" ] ++ map (side: "${link side} rw") sides;
+        CapabilityBoundingSet = "";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
+        ProtectHome = true;
+        PrivateTmp = true;
+        PrivateNetwork = true;
+        IPAddressDeny = "any";
+        RestrictAddressFamilies = "none";
+        RestrictNamespaces = true;
+        RestrictRealtime = true;
+        RestrictSUIDSGID = true;
+        LockPersonality = true;
+        MemoryDenyWriteExecute = true;
+        ProtectKernelModules = true;
+        ProtectKernelLogs = true;
+        ProtectKernelTunables = true;
+        ProtectControlGroups = true;
+        ProtectClock = true;
+        ProtectHostname = true;
+        ProtectProc = "invisible";
+        ProcSubset = "pid";
+        SystemCallArchitectures = "native";
+        SystemCallFilter = [
+          "@system-service"
+          "~@privileged @resources"
+        ];
+        UMask = "0077";
+        # It uses about 3M. A member of overrideGroup chooses what it reads.
+        MemoryMax = "64M";
       };
     };
 in
@@ -384,13 +385,14 @@ in
                 Also grab the keyboard that is part of the device, so that `keys` may name
                 its keys. This is for a mouse whose extra buttons send keys from a second
                 input device, a keyboard. The keys that are not bound come out of a second
-                virtual device, "agogica <name> keyboard". The service may then open the
-                keyboard of any plugged device with this vendor and product. Of two such
-                devices plugged at once, only one gets its keyboard grabbed, and the other
-                is served as without this option. Plugging a second one may take the
-                keyboard from the one that is served, until that is plugged again. A
-                button for which the device sends the press and the release together
-                cannot be held.
+                virtual device, "agogica <name> keyboard". The service can open only the
+                two nodes of the device that it serves, and each of two devices of this
+                model that are plugged at once is served on its own. The nodes of a device
+                are found by its USB device, so two mice with this vendor and product
+                behind one USB device, such as a receiver, collide, and at most one of
+                them is served. A device without a keyboard is not served: the start of
+                its service waits for the keyboard and times out. A button for which the
+                device sends the press and the release together cannot be held.
               '';
             };
           }
@@ -445,9 +447,6 @@ in
 
     systemd.services =
       lib.mapAttrs' (name: dev: lib.nameValuePair "agogica-${name}@" (service name dev)) instances
-      // lib.mapAttrs' (name: _: lib.nameValuePair "agogica-keys-${name}" (keysService name)) (
-        lib.filterAttrs (_: dev: dev.grabKeyboard) cfg.devices
-      )
       // {
         # udev acts on SYSTEMD_WANTS when a device appears, so a device that is already
         # plugged in when a device entry is added would not get an instance. Replay the
@@ -472,22 +471,17 @@ in
           script = ''
             udevadm trigger --action=change --subsystem-match=input --sysname-match='event*'
             udevadm settle
-            for node in /dev/input/event*; do
-              wants=$(udevadm info --query=property --property=SYSTEMD_WANTS --value "$node") || continue
-              # An instance the node no longer names (a mouse moved to another entry) still
-              # holds the grab, so the one it names now could not start.
-              for unit in $(systemctl list-units --plain --no-legend --state=active,activating "agogica-*@''${node##*/}.service" | cut -d' ' -f1); do
-                case " $wants " in
-                  *" $unit "*) ;;
-                  *) systemctl stop "$unit" || true ;;
-                esac
-              done
-              for unit in $wants; do
-                case $unit in
-                  agogica-*@event*.service) systemctl start --no-block "$unit" ;;
-                esac
-              done
-            done
+            wanted=$(
+              for node in /dev/input/event*; do
+                udevadm info --query=property --property=SYSTEMD_WANTS --value "$node" || true
+              done | tr ' ' '\n' | grep -x 'agogica-.*@.*\.service' | sort -u
+            )
+            # An instance that no node names any more (a mouse moved to another entry) still
+            # holds the grab, so the one that is named now could not start.
+            active=$(systemctl list-units --plain --no-legend --state=active,activating 'agogica-*@*.service' | cut -d' ' -f1 | sort)
+            stale=$(comm -23 <(echo "$active") <(echo "$wanted"))
+            [ -z "$stale" ] || systemctl stop $stale || true
+            [ -z "$wanted" ] || systemctl start --no-block $wanted
           '';
         };
       };

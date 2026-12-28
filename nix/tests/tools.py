@@ -1,3 +1,4 @@
+# written without being run, 2026-12-28; remove this line once it has passed
 import json
 import os
 import select
@@ -8,24 +9,29 @@ import time
 UHID_DESTROY, UHID_CREATE2, UHID_INPUT2 = 1, 11, 12
 BUS_USB = 0x03
 
-# By the kind of device. A mouse: 3 buttons, relative X/Y/wheel as signed bytes; reports
-# are <buttons, x, y, wheel>. A boot keyboard without LEDs: reports are <modifiers, 0,
-# six usages of keys that are down>, and its keys make udev set ID_INPUT_KEYBOARD.
+# A mouse: 3 buttons, relative X/Y/wheel as signed bytes; reports are <buttons, x, y,
+# wheel>. A boot keyboard without LEDs: reports are <modifiers, 0, six usages of keys
+# that are down>, and its keys make udev set ID_INPUT_KEYBOARD. The {} is for a report id.
+MOUSE = (
+    "05010902a101{}0901a100"  # usage page generic desktop, mouse, collection
+    "05091901290315002501950375018102"  # 3 button bits
+    "950175058103"  # 5 bits of padding
+    "05010930093109381581257f750895038106"  # X Y wheel
+    "c0c0"
+)
+KEYBOARD = (
+    "05010906a101{}"  # usage page generic desktop, keyboard, collection
+    "050719e029e715002501750195088102"  # 8 modifier bits
+    "950175088101"  # a byte of padding
+    "95067508150025650507190029658100"  # 6 keys, of the usages 0 to 0x65
+    "c0"
+)
+# By the kind of device. A combo is one HID device with a mouse and a keyboard, as a
+# mouse whose extra buttons send keys is: the kernel makes a node for each, named after
+# the device with " Mouse" and " Keyboard", and each report starts with the id of its own.
 DESCRIPTORS = {
-    "mouse": bytes.fromhex(
-        "05010902a1010901a100"  # usage page generic desktop, mouse, collection
-        "05091901290315002501950375018102"  # 3 button bits
-        "950175058103"  # 5 bits of padding
-        "05010930093109381581257f750895038106"  # X Y wheel
-        "c0c0"
-    ),
-    "keyboard": bytes.fromhex(
-        "05010906a101"  # usage page generic desktop, keyboard, collection
-        "050719e029e715002501750195088102"  # 8 modifier bits
-        "950175088101"  # a byte of padding
-        "95067508150025650507190029658100"  # 6 keys, of the usages 0 to 0x65
-        "c0"
-    ),
+    "mouse": bytes.fromhex(MOUSE.format("")),
+    "combo": bytes.fromhex(MOUSE.format("8501") + KEYBOARD.format("8502")),
 }
 
 
@@ -48,11 +54,13 @@ def fake(fifo, name, vendor, product, phys="", kind="mouse"):
     os.write(uhid, create)
     buttons = 0
 
-    def write(data):
+    def write(report_id, data):
+        if kind == "combo":
+            data = bytes([report_id]) + data
         os.write(uhid, struct.pack("<IH", UHID_INPUT2, len(data)) + data)
 
     def report(dx=0, dy=0, wheel=0):
-        write(struct.pack("<Bbbb", buttons, dx, dy, wheel))
+        write(1, struct.pack("<Bbbb", buttons, dx, dy, wheel))
 
     with open(os.open(fifo, os.O_RDWR)) as cmds:
         for line in cmds:
@@ -71,7 +79,7 @@ def fake(fifo, name, vendor, product, phys="", kind="mouse"):
                 report(wheel=int(w[1]))
             elif w[0] == "key":
                 # The usages of the keys that are down, none for none.
-                write(bytes([0, 0] + [int(u) for u in w[1:]]).ljust(8, b"\0"))
+                write(2, bytes([0, 0] + [int(u) for u in w[1:]]).ljust(8, b"\0"))
             elif w[0] == "destroy":
                 os.write(uhid, struct.pack("<I", UHID_DESTROY))
                 return
@@ -79,8 +87,12 @@ def fake(fifo, name, vendor, product, phys="", kind="mouse"):
 
 def find(name, like=None, timeout=30):
     """The one device of that name, and of the bus, vendor and product of `like`: a clone
-    keeps those of its device, and its name alone may be that of another clone."""
+    keeps those of its device, and its name alone may be that of another clone. The clones
+    of two devices of one model differ in nothing, and a path names one of them."""
     import evdev
+
+    if name.startswith("/dev/"):
+        return evdev.InputDevice(name)
 
     end = time.monotonic() + timeout
     while True:
