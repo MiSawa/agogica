@@ -236,20 +236,20 @@ let
       ${node}, SUBSYSTEMS=="input", ATTRS{uniq}=="${address}", ENV{.AGOGICA_DEVICE}="mac$attr{uniq}"
     '';
   # The template of the instances of an entry. A switch starts the instances of a
-  # template that changed again under their keys, which a change of grabKeyboard leaves
+  # template that changed again under their ids, which a change of grabKeyboard leaves
   # without links: with another name, the old template is gone and its instances are only
   # stopped. The name of a device has no colon, so no other entry has this template.
-  template = name: dev: "agogica-${name}${lib.optionalString dev.grabKeyboard ":keys"}";
+  template = name: dev: "agogica-${name}${lib.optionalString dev.grabKeyboard ":keyboard"}";
   # A node that an instance serves is named with the entry, the side of the device that
-  # it is, and the key of the instance: the node itself, or with grabKeyboard the device,
+  # it is, and the id of the instance: the node itself, or with grabKeyboard the device,
   # which is the same on both sides.
   line =
     name: dev: match: side:
     let
-      key = if dev.grabKeyboard then "$env{.AGOGICA_DEVICE}" else "%k";
+      id = if dev.grabKeyboard then "$env{.AGOGICA_DEVICE}" else "%k";
     in
     ''
-      ${node}, ${match}, ENV{AGOGICA_NAME}="${name}", ENV{AGOGICA_TEMPLATE}="${template name dev}", ENV{AGOGICA_SIDE}="${side}", ENV{AGOGICA_KEY}="${key}"
+      ${node}, ${match}, ENV{AGOGICA_NAME}="${name}", ENV{AGOGICA_TEMPLATE}="${template name dev}", ENV{AGOGICA_SIDE}="${side}", ENV{AGOGICA_ID}="${id}"
     '';
   rule =
     name: dev:
@@ -258,7 +258,7 @@ let
     in
     of ''ENV{ID_INPUT_MOUSE}=="1"'' "pointer"
     + lib.optionalString dev.grabKeyboard (
-      of ''ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1"'' "keys"
+      of ''ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1"'' "keyboard"
     );
   # What `default` serves: a plugged mouse that no entry names, and that is neither a
   # pointing stick nor a node with keys.
@@ -268,9 +268,9 @@ let
     + lib.concatStrings (lib.mapAttrsToList rule cfg.devices)
     + lib.optionalString (cfg.default != null) (line "default" instances.default unnamed "pointer")
     # Each side wants the instance, which so starts when the last of them comes. A node
-    # with a name and no key, as its device could not be told from another, is not served.
+    # with a name and no id, as its device could not be told from another, is not served.
     + ''
-      ${node}, ENV{AGOGICA_KEY}!="", SYMLINK+="agogica/$env{AGOGICA_NAME}/$env{AGOGICA_KEY}/$env{AGOGICA_SIDE}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="$env{AGOGICA_TEMPLATE}@$env{AGOGICA_KEY}.service"
+      ${node}, ENV{AGOGICA_ID}!="", SYMLINK+="agogica/$env{AGOGICA_NAME}/$env{AGOGICA_ID}/$env{AGOGICA_SIDE}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="$env{AGOGICA_TEMPLATE}@$env{AGOGICA_ID}.service"
     '';
   # `default` has no keyboard: it could only be found by a vendor and a product.
   instances =
@@ -279,7 +279,7 @@ let
       default = cfg.default // { grabKeyboard = false; };
     };
 
-  # An instance serves the nodes that udev links under its name and its key. Of the
+  # An instance serves the nodes that udev links under its name and its id. Of the
   # devices, it may open only these, /dev/uinput and what `DevicePolicy=closed` leaves
   # open to all, such as /dev/null and /dev/urandom: systemd looks the links up when the
   # instance starts. It is bound to the pointer's link, and a start waits for that. A
@@ -292,20 +292,20 @@ let
     let
       keyboard = dev.grabKeyboard;
       link = side: "/dev/agogica/${name}/%i/${side}";
-      # The key needs no escaping, and the name may have a -.
+      # The id needs no escaping, and the name may have a -.
       unit = side: "${utils.escapeSystemdPath "/dev/agogica/${name}"}-%i-${side}.device";
-      keys = lib.optional keyboard (unit "keys");
+      keyboardUnit = lib.optional keyboard (unit "keyboard");
     in
     {
       description = "agogica for ${name} (%I)";
       bindsTo = [ (unit "pointer") ];
-      requisite = keys;
-      unitConfig.StopPropagatedFrom = keys;
+      requisite = keyboardUnit;
+      unitConfig.StopPropagatedFrom = keyboardUnit;
       after = [
         (unit "pointer")
         "systemd-tmpfiles-setup.service"
       ]
-      ++ keys;
+      ++ keyboardUnit;
       restartTriggers = [ config.environment.etc."agogica/${name}.toml".source ];
       # Another program may hold the grab for a while, and each failed start is a restart:
       # do not count them, or the instance would stay failed after five.
@@ -313,7 +313,7 @@ let
       serviceConfig = {
         ExecStart =
           "${lib.getExe cfg.package} daemon ${name} ${link "pointer"}"
-          + lib.optionalString keyboard " --keyboard ${link "keys"}";
+          + lib.optionalString keyboard " --keyboard ${link "keyboard"}";
         Restart = "on-failure";
         # From a second up to ten, so that a start that keeps failing is not tried every second.
         RestartSec = 1;
@@ -339,7 +339,7 @@ let
           "/dev/uinput rw"
           "${link "pointer"} r"
         ]
-        ++ lib.optional keyboard "${link "keys"} r";
+        ++ lib.optional keyboard "${link "keyboard"} r";
         CapabilityBoundingSet = "";
         NoNewPrivileges = true;
         ProtectSystem = "strict";

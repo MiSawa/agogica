@@ -130,15 +130,16 @@ testers.runNixOSTest {
         return machine.succeed(f"{TOOLS} node '{name}'").strip()
 
 
-    def key(mouse):
+    # written without being run, 2026-12-28; remove this line once it has passed
+    def instance_id(mouse):
         """What udev names the instance of the mouse by, once it has: its node, or its device when its keyboard is served with it."""
-        found = f"udevadm info --query=property --property=AGOGICA_KEY --value /dev/input/{node(mouse)}"
+        found = f"udevadm info --query=property --property=AGOGICA_ID --value /dev/input/{node(mouse)}"
         return machine.wait_until_succeeds(f"{found} | grep .", timeout=SOON).strip()
 
 
     def served(since, name, mouse, source=BASE, suffix=""):
         """Waits until the instance of `name` has grabbed the mouse, and names its unit, whose template has the suffix."""
-        unit = f"agogica-{name}{suffix}@{key(mouse)}.service"
+        unit = f"agogica-{name}{suffix}@{instance_id(mouse)}.service"
         logged(since, unit, f'serving as "agogica {name}" with the {source}')
         return unit
 
@@ -468,15 +469,16 @@ testers.runNixOSTest {
         assert moved("move 100 0") == [[12, 0]]
 
     with subtest("the keys of a device's keyboard go through the bindings, and a second reader of the grabbed keyboard sees nothing"):
+        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         fake(f"{FIFO}.3", COMBO, "12ab", "5679", uniq="02:00:00:00:00:01", kind="combo")
         keyboard = f"{COMBO} Keyboard"
         keyed = dict(fifo=f"{FIFO}.3", phys=f"{COMBO} Mouse", virt="agogica with-keys")
-        combo = served(since, "with-keys", keyed["phys"], suffix=":keys")
+        combo = served(since, "with-keys", keyed["phys"], suffix=":keyboard")
         logged(since, combo, 'serving as "agogica with-keys keyboard"')
         # The instance is named after the device, by which udev links its two nodes.
-        assert combo == "agogica-with-keys:keys@mac02:00:00:00:00:01.service", combo
-        for side, name in [("pointer", keyed["phys"]), ("keys", keyboard)]:
+        assert combo == "agogica-with-keys:keyboard@mac02:00:00:00:00:01.service", combo
+        for side, name in [("pointer", keyed["phys"]), ("keyboard", keyboard)]:
             machine.succeed(f"test /dev/agogica/with-keys/mac02:00:00:00:00:01/{side} -ef /dev/input/{node(name)}")
         files = {keyboard: "/tmp/keys-node", "agogica with-keys keyboard": "/tmp/keys-clone", "agogica with-keys": "/tmp/mouse-clone"}
         readers = [watching(name, out) for name, out in files.items()]
@@ -502,8 +504,9 @@ testers.runNixOSTest {
         assert machine.succeed("cat /tmp/keys-node") == "ready\n"
 
     with subtest("the start of an instance without the link of its keyboard fails at once, and leaves it inactive"):
+        # written without being run, 2026-12-28; remove this line once it has passed
         # No device has this address. The unit of a link that is not there would be waited for.
-        absent = "agogica-with-keys:keys@mac02:00:00:00:00:09.service"
+        absent = "agogica-with-keys:keyboard@mac02:00:00:00:00:09.service"
         status, _ = machine.execute(f"timeout 10 systemctl start {absent}")
         assert status not in (0, 124), status
         assert machine.succeed(f"systemctl show -p ActiveState --value {absent}") == "inactive\n"
@@ -524,11 +527,12 @@ testers.runNixOSTest {
         machine.wait_until_fails(f"systemctl is-active {late}", timeout=SOON)
 
     with subtest("a second device of the model is served on its own, and a key of one holds no mode for the other"):
+        # written without being run, 2026-12-28; remove this line once it has passed
         clone = node("agogica with-keys")
         pid = main_pid(combo)
         since = cursor()
         fake(f"{FIFO}.4", TWIN, "12ab", "5679", uniq="02:00:00:00:00:02", kind="combo")
-        twin = served(since, "with-keys", f"{TWIN} Mouse", suffix=":keys")
+        twin = served(since, "with-keys", f"{TWIN} Mouse", suffix=":keyboard")
         logged(since, twin, 'serving as "agogica with-keys keyboard"')
         assert twin != combo and main_pid(combo) == pid, twin
         # The clones of the two differ in nothing but their nodes.
@@ -553,6 +557,7 @@ testers.runNixOSTest {
         assert moved("move 100 0", **keyed) == [[12, 0]]
 
     with subtest("a switch that takes grabKeyboard from a plugged device, and one that gives it back, serve the device under the other template"):
+        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         machine.succeed(f"{base}/specialisation/plain/bin/switch-to-configuration test")
         plain = served(since, "with-keys", keyed["phys"])
@@ -562,7 +567,7 @@ testers.runNixOSTest {
         assert moved("move 100 0", **keyed) == [[12, 0]]
         since = cursor()
         machine.succeed(f"{base}/bin/switch-to-configuration test")
-        assert served(since, "with-keys", keyed["phys"], suffix=":keys") == combo
+        assert served(since, "with-keys", keyed["phys"], suffix=":keyboard") == combo
         machine.wait_until_fails(f"systemctl is-active {plain}", timeout=SOON)
         assert moved("move 100 0", **keyed) == [[12, 0]]
 

@@ -58,7 +58,7 @@ let
     let
       c = system { devices.${name} = dev; };
       service =
-        c.systemd.services."agogica-${name}${lib.optionalString (dev.grabKeyboard or false) ":keys"}@";
+        c.systemd.services."agogica-${name}${lib.optionalString (dev.grabKeyboard or false) ":keyboard"}@";
     in
     {
       inherit (service) bindsTo requisite after;
@@ -77,9 +77,9 @@ let
       lib.optionals (value != null) value
     ) (lib.splitString "\n" rules);
   pointerLink = "/dev/agogica/x/%i/pointer";
-  keysLink = "/dev/agogica/x/%i/keys";
+  keyboardLink = "/dev/agogica/x/%i/keyboard";
   pointerUnit = "dev-agogica-x-%i-pointer.device";
-  keysUnit = "dev-agogica-x-%i-keys.device";
+  keyboardUnit = "dev-agogica-x-%i-keyboard.device";
   docs = nixosOptionsDoc {
     options = { inherit ((nixos ../nixos/module.nix).options.services) agogica; };
   };
@@ -122,6 +122,7 @@ assert refused "longer than 61" { devices.${lib.strings.replicate 62 "c"} = devi
 assert refused "may not start with -" { devices."-a" = device "0001" "0002"; };
 assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };
+# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002");
   bindsTo == [ pointerUnit ]
@@ -135,37 +136,38 @@ assert lib.assertMsg (
       "${pointerLink} r"
     ]
   && given "AGOGICA_SIDE" rules == [ "pointer" ]
-  && given "AGOGICA_KEY" rules == [ "%k" ]
+  && given "AGOGICA_ID" rules == [ "%k" ]
   && given "AGOGICA_TEMPLATE" rules == [ "agogica-x" ]
   && given "[.]AGOGICA_DEVICE" rules == [ ]
 ) "a device without grabKeyboard is not served by its node alone";
+# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002" // { grabKeyboard = true; });
   bindsTo == [ pointerUnit ]
-  && requisite == [ keysUnit ]
-  && StopPropagatedFrom == [ keysUnit ]
+  && requisite == [ keyboardUnit ]
+  && StopPropagatedFrom == [ keyboardUnit ]
   && lib.all (dep: lib.elem dep after) [
     pointerUnit
-    keysUnit
+    keyboardUnit
   ]
-  && lib.hasSuffix " daemon x ${pointerLink} --keyboard ${keysLink}" ExecStart
+  && lib.hasSuffix " daemon x ${pointerLink} --keyboard ${keyboardLink}" ExecStart
   &&
     DeviceAllow == [
       "/dev/uinput rw"
       "${pointerLink} r"
-      "${keysLink} r"
+      "${keyboardLink} r"
     ]
   &&
     given "AGOGICA_SIDE" rules == [
       "pointer"
-      "keys"
+      "keyboard"
     ]
-  && lib.unique (given "AGOGICA_KEY" rules) == [ "$env{.AGOGICA_DEVICE}" ]
-  && lib.unique (given "AGOGICA_TEMPLATE" rules) == [ "agogica-x:keys" ]
-  # A dot in the key of an instance would hide its template from a switch of NixOS.
+  && lib.unique (given "AGOGICA_ID" rules) == [ "$env{.AGOGICA_DEVICE}" ]
+  && lib.unique (given "AGOGICA_TEMPLATE" rules) == [ "agogica-x:keyboard" ]
+  # A dot in the id of an instance would hide its template from a switch of NixOS.
   && lib.length (given "[.]AGOGICA_DEVICE" rules) == 2
-  && lib.all (key: !lib.hasInfix "." key) (given "[.]AGOGICA_DEVICE" rules)
-) "a device with grabKeyboard is not served by its two nodes, under a key without a dot";
+  && lib.all (id: !lib.hasInfix "." id) (given "[.]AGOGICA_DEVICE" rules)
+) "a device with grabKeyboard is not served by its two nodes, under an id without a dot";
 assert lib.assertMsg (
   (unit "a-b" (device "0001" "0002")).bindsTo == [ "dev-agogica-a\\x2db-%i-pointer.device" ]
 ) "the unit of a link is not named with the name of the device escaped";
