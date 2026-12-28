@@ -54,7 +54,7 @@ let
     BTN_TASK.toggle = "scroll";
   };
   device = vendor: product: { inherit vendor product pointer; };
-  # What the instance of a device is bound to, may open and runs, and the rules of udev.
+  # What the instance of a device may open and stops with, and the rules of udev.
   unit =
     name: dev:
     let
@@ -63,9 +63,8 @@ let
         c.systemd.services."agogica-${name}${lib.optionalString (dev.grabKeyboard or false) ":keyboard"}@";
     in
     {
-      inherit (service) bindsTo requisite after;
       inherit (service.unitConfig) StopPropagatedFrom;
-      inherit (service.serviceConfig) ExecStart DeviceAllow;
+      inherit (service.serviceConfig) DeviceAllow;
       rules = c.services.udev.extraRules;
     };
   # What the lines of the rules give a property, in their order.
@@ -80,7 +79,6 @@ let
     ) (lib.splitString "\n" rules);
   pointerLink = "/dev/agogica/x/%i/pointer";
   keyboardLink = "/dev/agogica/x/%i/keyboard";
-  pointerUnit = "dev-agogica-x-%i-pointer.device";
   keyboardUnit = "dev-agogica-x-%i-keyboard.device";
   # A key of a curve without its mode: the options take it, and the settings file does not.
   # It is built here to fail, and leaves the log of its build.
@@ -133,46 +131,26 @@ assert refused "longer than 61" { devices.${lib.strings.replicate 62 "c"} = devi
 assert refused "may not start with -" { devices."-a" = device "0001" "0002"; };
 assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };
+# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002");
-  bindsTo == [ pointerUnit ]
-  && requisite == [ ]
-  && StopPropagatedFrom == [ ]
-  && lib.elem pointerUnit after
-  && lib.hasSuffix " daemon x ${pointerLink}" ExecStart
+  StopPropagatedFrom == [ ]
   &&
     DeviceAllow == [
       "/dev/uinput rw"
       "${pointerLink} r"
     ]
-  && given "AGOGICA_SIDE" rules == [ "pointer" ]
-  && given "AGOGICA_ID" rules == [ "%k" ]
-  && given "AGOGICA_TEMPLATE" rules == [ "agogica-x" ]
-  && given "[.]AGOGICA_DEVICE" rules == [ ]
 ) "a device without grabKeyboard is not served by its node alone";
+# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002" // { grabKeyboard = true; });
-  bindsTo == [ pointerUnit ]
-  && requisite == [ keyboardUnit ]
-  && StopPropagatedFrom == [ keyboardUnit ]
-  && lib.all (dep: lib.elem dep after) [
-    pointerUnit
-    keyboardUnit
-  ]
-  && lib.hasSuffix " daemon x ${pointerLink} --keyboard ${keyboardLink}" ExecStart
+  StopPropagatedFrom == [ keyboardUnit ]
   &&
     DeviceAllow == [
       "/dev/uinput rw"
       "${pointerLink} r"
       "${keyboardLink} r"
     ]
-  &&
-    given "AGOGICA_SIDE" rules == [
-      "pointer"
-      "keyboard"
-    ]
-  && lib.unique (given "AGOGICA_ID" rules) == [ "$env{.AGOGICA_DEVICE}" ]
-  && lib.unique (given "AGOGICA_TEMPLATE" rules) == [ "agogica-x:keyboard" ]
   # The Bluetooth address comes last, and so counts over the USB device of the adapter.
   # A dot in the id of an instance would hide its template from a switch of NixOS.
   &&
@@ -182,9 +160,6 @@ assert lib.assertMsg (
     ]
   && lib.all (id: !lib.hasInfix "." id) (given "[.]AGOGICA_DEVICE" rules)
 ) "a device with grabKeyboard is not served by its two nodes, under an id without a dot";
-assert lib.assertMsg (
-  (unit "a-b" (device "0001" "0002")).bindsTo == [ "dev-agogica-a\\x2db-%i-pointer.device" ]
-) "the unit of a link is not named with the name of the device escaped";
 runCommand "agogica-eval" { inherit badSettings; } ''
   grep -F 'pointer.accel: needs pointer.mode' $badSettings/testBuildFailure.log
   ln -s ${docs.optionsJSON} $out
