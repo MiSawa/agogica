@@ -1,6 +1,6 @@
 use crate::accel::{Accelerator, PointerTransform};
 use crate::config::{self, DeviceConfig};
-use crate::keys::{Binding, Keys};
+use crate::keys::{Binding, Bindings, Keys};
 use crate::scroll::{Mode, NOTCH, Scroll, ScrollTransform, WHEELS};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
@@ -311,6 +311,22 @@ fn grab_if_idle(devs: &mut [RawDevice]) -> io::Result<bool> {
     Ok(true)
 }
 
+/// A line for each bound key that no grabbed node has, as nothing can press it. `keyboard`
+/// is whether the node of the device's keyboard is grabbed, where such a key may be.
+fn dead_bindings(
+    bindings: &Bindings,
+    grabbed: &AttributeSetRef<KeyCode>,
+    keyboard: bool,
+) -> Vec<String> {
+    let mut why = String::from("no grabbed node has the key");
+    if !keyboard {
+        why += "; a key of the keyboard node needs grabKeyboard (the NixOS option) or --keyboard";
+    }
+    let dead = bindings.keys().filter(|key| !grabbed.contains(**key));
+    dead.map(|key| format!("the binding of {key:?} can never fire: {why}"))
+        .collect()
+}
+
 fn pollin(fd: RawFd) -> libc::pollfd {
     libc::pollfd {
         fd,
@@ -413,6 +429,11 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                 return gone("read", e);
             }
         }
+    }
+    let nodes = devs.iter().filter_map(RawDevice::supported_keys);
+    let grabbed: AttributeSet<KeyCode> = nodes.flatten().collect();
+    for line in dead_bindings(&bindings, &grabbed, keyboard.is_some()) {
+        log(format_args!("{line}"));
     }
     let own = devs[POINTER].supported_keys().into_iter().flatten();
     let mut pointer_keys: AttributeSet<KeyCode> = own.collect();
@@ -530,7 +551,6 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
 mod tests {
     use super::*;
     use crate::curve::PointerConfig;
-    use crate::keys::Bindings;
     use evdev::MiscCode;
 
     const SYN: (EventType, u16) = (
@@ -923,6 +943,24 @@ mod tests {
             feed_round(&mut core, [moved, key(20, 0)], &[]),
             [[(HOME, 1)], [(HOME, 0)], [(Y, 8)]]
         );
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn a_bound_key_that_no_grabbed_node_has_is_named_once() {
+        let bindings = Bindings::from([
+            (KeyCode::BTN_RIGHT, Binding::Key(KeyCode::KEY_HOME)),
+            (KeyCode::KEY_F1, Binding::Toggle(Mode::Scroll)),
+            (KeyCode::KEY_A, Binding::Key(KeyCode::KEY_F1)),
+        ]);
+        let grabbed = [KeyCode::BTN_RIGHT, KeyCode::KEY_A];
+        let grabbed: AttributeSet<KeyCode> = grabbed.iter().collect();
+        let dead = "the binding of KEY_F1 can never fire: no grabbed node has the key";
+        assert_eq!(dead_bindings(&bindings, &grabbed, true), [dead]);
+        let hint = "a key of the keyboard node needs grabKeyboard (the NixOS option) or --keyboard";
+        assert_eq!(dead_bindings(&bindings, &grabbed, false), [format!("{dead}; {hint}")]);
+        let all: AttributeSet<KeyCode> = bindings.keys().collect();
+        assert!(dead_bindings(&bindings, &all, false).is_empty());
     }
 
     #[test]
