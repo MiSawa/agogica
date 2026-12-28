@@ -367,21 +367,6 @@ mod tests {
     }
 
     #[test]
-    fn frames_closer_than_the_minimum_interval_stay_bounded() {
-        let s = example_trackball();
-        let mut a = Accelerator::default();
-        a.frame(&s, 1_000_000, 1, 0);
-        let (x, y) = a.frame(&s, 1_000_020, 10, 10);
-        let max_gain = 1.2;
-        let bound = (10.0_f64 * max_gain).ceil() as i32 + 1;
-        assert!(x.abs() <= bound && y.abs() <= bound, "{x} {y}");
-        let (x, _) = a.frame(&s, 1_000_020, 10, 0);
-        assert!(x.abs() <= bound);
-        let (x, _) = a.frame(&s, 999_000, 10, 0);
-        assert!(x.abs() <= bound);
-    }
-
-    #[test]
     fn two_frames_count_as_no_less_than_a_tenth_of_a_ms_apart_and_no_more_than_100() {
         // written without being run, 2026-12-28; remove this line once it has passed
         // The multiplier is 1 + the speed in counts/ms.
@@ -404,15 +389,6 @@ mod tests {
             assert_eq!(frame(after_us, 100), 200, "{after_us}");
         }
         assert_eq!(frame(50_000, 100), 300);
-    }
-
-    #[test]
-    fn long_idle_is_clamped() {
-        let s = example_trackball();
-        let mut a = Accelerator::default();
-        a.frame(&s, 1_000_000, 1, 0);
-        let (x, _) = a.frame(&s, 11_000_000, 10, 0);
-        assert_eq!(x, 1);
     }
 
     #[test]

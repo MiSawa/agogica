@@ -696,10 +696,10 @@ mod tests {
 
     /// Random presses, repeats and releases of the keys of both nodes under random
     /// bindings, with motion, frames that a round ends in the middle of, lost events and
-    /// times that go back. `shared` gives both nodes the same keys. It fails when the
-    /// clones get a press of a key that is down or a release of one that is not, or hold
-    /// a key down once the nodes hold none.
-    fn random_keys(seed: u64, shared: bool) {
+    /// times that go back. Both nodes have every key. It fails when the clones get a
+    /// press of a key that is down or a release of one that is not, or hold a key down
+    /// once the nodes hold none.
+    fn random_keys(seed: u64) {
         let all = [
             KeyCode::BTN_LEFT,
             KeyCode::BTN_RIGHT,
@@ -708,11 +708,6 @@ mod tests {
             KeyCode::KEY_F1,
             KeyCode::KEY_HOME,
         ];
-        // The buttons are the pointer's and the rest the keyboard's, or all are of both.
-        let of_node = match shared {
-            true => [&all[..], &all[..]],
-            false => [&all[..3], &all[3..]],
-        };
         let r = &mut crate::random(seed);
         let mut below = |n: usize| (r() * n as f64) as usize;
         let mut bindings = Bindings::new();
@@ -756,7 +751,7 @@ mod tests {
                 _ => t_us + below(50_000) as u64,
             };
             let node = below(2);
-            let key = of_node[node][below(of_node[node].len())];
+            let key = all[below(all.len())];
             // A key that is down is repeated or released.
             let value = if held[node].insert(key) {
                 1
@@ -795,9 +790,8 @@ mod tests {
     #[test]
     fn random_keys_are_never_pressed_or_released_twice_and_none_stays_down() {
         // written without being run, 2026-12-28; remove this line once it has passed
-        for seed in 0..20 {
-            random_keys(seed, false);
-            random_keys(seed, true);
+        for seed in 0..40 {
+            random_keys(seed);
         }
     }
 

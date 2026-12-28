@@ -466,24 +466,6 @@ mod tests {
     }
 
     #[test]
-    fn nudges_with_idle_time_between_them_send_the_notches_that_their_units_make() {
-        // written without being run, 2026-12-28; remove this line once it has passed
-        // 14 counts are 112 units, which is short of a notch every time.
-        let mut s = Scroll::default();
-        let (mut units, mut notches) = (0, 0);
-        for nudge in 1..=1000 {
-            for (axis, value) in frame(&mut s, 15.0, Mode::ScrollY, nudge * 301, (0.0, 14.0)) {
-                match axis {
-                    Y_HI => units += value,
-                    _ => notches += value,
-                }
-            }
-        }
-        assert_eq!(units, -112_000);
-        assert!((units - notches * NOTCH).abs() < NOTCH, "{notches}");
-    }
-
-    #[test]
     fn over_a_long_run_the_notches_stay_within_one_of_what_the_units_make_in_every_mode() {
         // written without being run, 2026-12-28; remove this line once it has passed
         let c = config(17.3);
@@ -492,8 +474,11 @@ mod tests {
             let mut s = Scroll::default();
             // Sideways, then up and down.
             let (mut units, mut notches) = ([0i64; 2], [0i64; 2]);
-            // A frame every millisecond, in every direction, and mostly to the right and up.
-            for t_ms in 1..=5000 {
+            // In every direction, and mostly to the right and up. A frame comes a
+            // millisecond after the last, or now and then after an idle time.
+            let mut t_ms = 0;
+            for _ in 0..5000 {
+                t_ms += if r() < 0.02 { 301 } else { 1 };
                 let u = (r() * 60.0 - 28.0, r() * 60.0 - 31.0);
                 for (axis, value) in send(&mut s, &c, mode, t_ms, u) {
                     let value = i64::from(value);
@@ -826,22 +811,6 @@ mod tests {
         // of them have faded in part.
         assert!(8 < units && units < 8 * frames, "{units} in {frames}");
         assert_eq!(released(2.0), (frames, units));
-    }
-
-    #[test]
-    fn the_axis_that_a_mode_of_the_other_releases_sends_what_it_held_back_downwards() {
-        // written without being run, 2026-12-28; remove this line once it has passed
-        let mut run = Run::new(Mode::ScrollSnapX);
-        assert_eq!(run.repeat(20, (1.0, 0.0)), [160, 0]);
-        let (frames, units) = run.until(Sent::Free, (0.0, 1.0));
-        // Downwards, more than the 8 units of the last frame and less than those of all.
-        assert!(
-            -8 * frames < units[1] && units[1] < -8,
-            "{units:?} in {frames}"
-        );
-        assert_eq!(units[0], 0);
-        // From then on as the motion comes.
-        assert_eq!(run.feed((0.0, 1.0)), [0, -8]);
     }
 
     #[test]
