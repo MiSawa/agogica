@@ -137,12 +137,6 @@ pub fn curve(s: &PointerConfig, speeds: &[f64]) -> String {
             s.sens_x, s.sens_y
         ));
     }
-    if (s.angle_x, s.angle_y) != (0.0, 0.0) {
-        out.push_str(&format!(
-            "  x axis turned {} and y axis {} degrees clockwise\n",
-            s.angle_x, s.angle_y
-        ));
-    }
     out
 }
 

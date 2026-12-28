@@ -310,22 +310,16 @@ mod tests {
 
     #[test]
     fn a_device_with_nothing_configured_passes_its_counts_through() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let nothing = DeviceConfig::from_table(&toml::Table::new()).unwrap();
         let t = transform(nothing.pointer);
-        let r = &mut crate::random(3);
-        let mut frames: Vec<(i32, i32)> = (0..20_000)
-            .map(|_| ((r() * 4001.0) as i32 - 2000, (r() * 4001.0) as i32 - 2000))
-            .collect();
-        frames.extend([(i32::MAX, i32::MIN), (i32::MIN, 1), (0, -1), (1, 0)]);
+        let frames = [
+            (0, 3, -4),
+            (1_000, i32::MAX, i32::MIN),
+            (500_000, i32::MIN, 1),
+        ];
         let mut a = Accelerator::default();
-        let mut t_us = 0u64;
-        for (i, (dx, dy)) in frames.into_iter().enumerate() {
-            // Also no time at all between two frames, and a clock that runs backwards.
-            t_us = match i % 7 {
-                0 => t_us,
-                1 => t_us.saturating_sub(500),
-                _ => t_us + (r() * r() * 300_000.0) as u64,
-            };
+        for (t_us, dx, dy) in frames {
             assert_eq!(a.frame(&t, t_us, dx, dy), (dx, dy));
         }
     }

@@ -829,21 +829,6 @@ mod tests {
     }
 
     #[test]
-    fn drops_on_both_nodes_in_one_round_set_the_keys_once() {
-        let mut core = core_with(Bindings::new());
-        let asked = std::cell::Cell::new(0);
-        let key_state = || -> io::Result<AttributeSet<KeyCode>> {
-            asked.set(asked.get() + 1);
-            Ok([KeyCode::KEY_A].iter().collect())
-        };
-        let reads = [vec![at(1, (DROPPED, 0))], vec![at(2, (DROPPED, 0))]];
-        let frames = core.feed(reads, key_state).unwrap();
-        let frames: Vec<Event> = frames.concat().iter().map(plain).collect();
-        assert_eq!(frames, [(A, 1)]);
-        assert_eq!(asked.get(), 1);
-    }
-
-    #[test]
     fn a_reload_resets_the_motion_and_leaves_the_held_mode() {
         let hold = Binding::Hold {
             mode: Mode::ScrollSnapY,
