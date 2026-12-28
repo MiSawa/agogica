@@ -21,18 +21,18 @@ pub fn override_path(name: &str) -> PathBuf {
     PathBuf::from(RUN_DIR).join(format!("{name}.toml"))
 }
 
-/// The settings in force, the same for the daemon and for every command.
+/// The active settings, the same for the daemon and for every command.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Resolved {
     /// As configured.
     pub base: DeviceConfig,
     /// The temporary changes: the override's keys, each as `table.key`, none when it is
-    /// passed over.
+    /// ignored.
     pub changes: Table,
     /// The base with the changes laid over it.
     pub settings: DeviceConfig,
-    /// Why the override was passed over, when there is one and it cannot be used: one
-    /// short line of plain text.
+    /// Why the override is ignored, when there is one and it cannot be used: one short
+    /// line of plain text.
     pub ignored: Option<String>,
 }
 
@@ -42,7 +42,7 @@ fn of_curve(key: &str) -> bool {
 }
 
 /// Lays `over` on `under`, both with keys as `table.key`. When it names another pointer
-/// mode than `mode`, the one in force if there is one, the keys of that mode's curve go
+/// mode than `mode`, the active one if there is one, the keys of that mode's curve go
 /// first.
 fn lay(under: &mut Table, mode: Option<&str>, over: Table) {
     if over.get("pointer.mode").is_some_and(|m| m.as_str() != mode) {
@@ -92,7 +92,7 @@ impl Resolved {
         ))
     }
 
-    /// Which settings are in force, as the journal says it.
+    /// Which settings are active, as the journal says it.
     pub fn state(&self) -> &'static str {
         if self.changes.is_empty() {
             "configured settings"
@@ -171,7 +171,7 @@ pub fn assign(r: &Resolved, args: &[String]) -> Result<Resolved, String> {
     Resolved::new(r.base.clone(), changes)
 }
 
-/// `reset` with keys: those keys back to what is configured. When the mode in force goes
+/// `reset` with keys: those keys back to what is configured. When the active mode goes
 /// with them, so do the changes to its curve, as when `try` names another mode.
 pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
     let mut changes = r.changes.clone();

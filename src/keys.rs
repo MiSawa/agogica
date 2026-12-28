@@ -1,5 +1,5 @@
-//! The bindings of the keys, and what a key that is pressed, held and let go sends and
-//! which mode it puts in force.
+//! The bindings of the keys, and what a key that is pressed, held and released sends and
+//! which mode it makes active.
 
 use crate::scroll::Mode;
 use evdev::{AttributeSet, AttributeSetRef, EventType, InputEvent, KeyCode};
@@ -10,9 +10,9 @@ use std::collections::BTreeMap;
 pub enum Binding {
     /// Another key, which is pressed and released as this one is.
     Key(KeyCode),
-    /// The mode is in force while the key is down, and the key itself sends nothing. Let
-    /// go within `tap_ms` and before the motion makes a notch, it presses and releases
-    /// `tap`.
+    /// The mode is active while the key is down, and the key itself sends nothing.
+    /// Released within `tap_ms` and before the motion makes a notch, it presses and
+    /// releases `tap`.
     Hold {
         mode: Mode,
         tap: Option<KeyCode>,
@@ -53,18 +53,18 @@ struct Hold {
     since_us: u64,
     /// The path of the motion since the press, in notches.
     travelled: f64,
-    /// False once events were lost during the hold, after which it does not tap.
+    /// False once events were lost during the hold.
     may_tap: bool,
 }
 
-/// What becomes of the keys on their way to the clone, and which mode they put in force.
+/// What becomes of the keys on their way to the clone, and which mode they make active.
 /// It is given each key event with its time, and not the device that sent it.
 #[derive(Default)]
 pub struct Keys {
     bindings: Bindings,
     /// The keys of the device that are down, as far as their events told.
     down: AttributeSet<KeyCode>,
-    /// In the order they were pressed: the mode of the last is in force.
+    /// In the order they were pressed: the mode of the last is active.
     holds: Vec<Hold>,
     toggled: Option<Mode>,
     /// The taps that wait for their release.
@@ -84,7 +84,7 @@ impl Keys {
     }
 
     /// The mode that takes the motion, if one does. A held key comes before a toggled
-    /// mode, which is back when the key is let go.
+    /// mode, which is back when the key is released.
     pub fn mode(&self) -> Option<Mode> {
         self.holds.last().map(|hold| hold.mode).or(self.toggled)
     }
@@ -161,7 +161,7 @@ impl Keys {
 
     /// Takes the keys that the device holds down when events were lost, and adds what
     /// the clone gets for those that changed unseen. A key that was held before the loss
-    /// taps no more: whether it was let go and pressed again in between is unknown.
+    /// taps no more: whether it was released and pressed again in between is unknown.
     pub fn sync(&mut self, now: &AttributeSetRef<KeyCode>, t_us: u64, out: &mut Vec<InputEvent>) {
         for hold in &mut self.holds {
             hold.may_tap = false;
@@ -355,7 +355,7 @@ mod tests {
         k.moved(2.0);
         assert!(key(k, EXTRA, 0, 1010).is_empty());
         assert_eq!(k.mode(), Some(Mode::Scroll));
-        // Leaving the toggled mode under a held key shows when the key is let go.
+        // Leaving the toggled mode under a held key shows when the key is released.
         key(k, EXTRA, 1, 2000);
         key(k, TASK, 1, 2010);
         assert_eq!(k.mode(), Some(Mode::ScrollY));
@@ -407,7 +407,7 @@ mod tests {
         assert!(key(k, EXTRA, 0, 1020).is_empty());
         assert_eq!(k.mode(), None);
         assert!(released_taps(k).is_empty());
-        // The next press is seen whole.
+        // A new press taps again.
         key(k, EXTRA, 1, 2000);
         assert_eq!(key(k, EXTRA, 0, 2010), [(MIDDLE, 1)]);
     }

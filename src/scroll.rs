@@ -2,7 +2,7 @@
 
 use evdev::{EventType, InputEvent, RelativeAxisCode};
 
-/// What a key can put in force: while it is, the motion goes to it and not to the pointer.
+/// What a key can make active: while it is, the motion goes to it and not to the pointer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Mode {
     /// Scrolls on both axes.
@@ -71,7 +71,7 @@ pub struct ScrollConfig {
     /// Degrees from an axis: motion that keeps further from the snapped axis than this
     /// scrolls on both.
     pub release_angle: f64,
-    /// Without motion for this long, scrolling starts again as when the mode was entered.
+    /// Without motion for this long, scrolling resets, as when the mode was entered.
     pub idle_ms: u32,
 }
 
@@ -153,8 +153,8 @@ enum Sent {
 }
 
 /// What a snap mode knows of the direction of the motion since it started, in quanta. A
-/// reload of the settings starts it again with the rest of `Scroll`: a quantum may then
-/// be another length.
+/// reload of the settings resets it with the rest of `Scroll`: a quantum may then be
+/// another length.
 #[derive(Debug)]
 struct Snap {
     sent: Sent,
@@ -242,13 +242,13 @@ pub struct Scroll {
     in_notch: [i64; 2],
     /// None until the first frame of a snap mode, which starts it as the mode says.
     snap: Option<Snap>,
-    /// Set when what is kept here was no number and started again, until the caller takes
-    /// it to tell of the bug.
+    /// Set when what is kept here was NaN or infinite and was reset, until the caller
+    /// takes it to report the bug.
     pub healed: bool,
 }
 
 impl Scroll {
-    /// As when a mode is entered: nothing is left of the motion before.
+    /// As when a mode is entered: without the remainder of the motion before.
     pub fn reset(&mut self) {
         *self = Scroll {
             healed: self.healed,
@@ -308,8 +308,8 @@ impl Scroll {
                 }
             }
         }
-        // What is no number would stay none in every frame after it. No valid settings or
-        // motion lead there: it is a bug, which `healed` tells.
+        // A NaN or an infinity would stay in every frame after it. No valid settings or
+        // motion lead there: it is a bug, which `healed` reports.
         let snap = self.snap.iter().flat_map(|snap| [snap.sums, snap.part]);
         if !snap.chain([self.rest]).flatten().all(f64::is_finite) {
             self.reset();
@@ -762,7 +762,7 @@ mod tests {
                 for (t_ms, u) in motions.into_iter().cycle().take(1000).enumerate() {
                     let events = send(&mut s, &c, mode, t_ms as u64, u);
                     assert!(events.len() <= 4, "{events:?}");
-                    // Still there: nothing had to start again for being no number.
+                    // Still there: nothing had to be reset for being NaN or infinite.
                     let snap = s.snap.as_ref().unwrap();
                     let numbers = [s.rest, snap.sums, snap.part];
                     let finite = numbers.as_flattened().iter().all(|x| x.is_finite());

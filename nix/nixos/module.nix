@@ -10,7 +10,7 @@ let
   tomlFormat = pkgs.formats.toml { };
   hex4 = lib.types.strMatching "[0-9a-fA-F]{4}";
 
-  # An option that is unset is null, and its key is left out of the settings file.
+  # An option that may be unset: null, which `settingsFile` leaves out of the file.
   nullable =
     type: description:
     lib.mkOption {

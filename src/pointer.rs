@@ -90,13 +90,13 @@ impl PointerTransform {
     }
 }
 
-/// What one frame leaves for the next: when it was, and what rounding cut off.
+/// What one frame leaves for the next: when it was, and the remainder of its rounding.
 #[derive(Debug, Default)]
 pub struct Accelerator {
     last_us: Option<u64>,
     carry: (f64, f64),
-    /// Set when what rounding cut off was no number and was dropped, until the caller
-    /// takes it to tell of the bug.
+    /// Set when the remainder was NaN or infinite and was dropped, until the caller takes
+    /// it to report the bug.
     pub healed: bool,
 }
 
@@ -115,8 +115,8 @@ impl Accelerator {
         let (x, y) = t.motion(dt_us as f64 / 1000.0, dx as f64, dy as f64);
         let exact = (x + self.carry.0, y + self.carry.1);
         let out = (exact.0.round(), exact.1.round());
-        // A remainder that is no number would make every frame after it none. No valid
-        // settings or motion lead there: it is a bug, which `healed` tells.
+        // A remainder that is NaN or infinite would make every frame after it so. No
+        // valid settings or motion lead there: it is a bug, which `healed` reports.
         let rest = (exact.0 - out.0, exact.1 - out.1);
         let finite = rest.0.is_finite() && rest.1.is_finite();
         self.carry = if finite { rest } else { (0.0, 0.0) };

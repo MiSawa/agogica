@@ -99,7 +99,7 @@ testers.runNixOSTest {
     # A mouse that is plugged after others, to tell that systemd has acted on what came before.
     LATE = "late-mouse"
     SOON = timedelta(seconds=60)
-    # Which settings the daemon says are in force.
+    # Which settings the daemon says are active.
     BASE = "configured settings"
     TEMP = "temporary changes"
     # Codes of linux/input-event-codes.h.
@@ -278,7 +278,7 @@ testers.runNixOSTest {
         assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
 
     with subtest("without an instance, a reader of the mouse sees its frames"):
-        # The control for the reader of a grabbed mouse: without an instance, it sees the frame.
+        # The control for the reader of a grabbed mouse.
         machine.succeed(f"systemctl stop {other}")
         r = collect("move 5 5", fifo=f"{FIFO}.2", phys=OTHER, virt=OTHER)
         assert r["phys"]["frames"] == [[5, 5]], r
@@ -502,7 +502,6 @@ testers.runNixOSTest {
         machine.succeed(*(f"systemctl stop {reader}" for reader in readers))
         assert machine.succeed("cat /tmp/mouse-clone") == f"ready\n{KEY_X} 1\n{KEY_X} 0\n"
         assert machine.succeed("cat /tmp/keys-clone") == f"ready\n{KEY_A} 1\n{KEY_A} 0\n"
-        # A second reader of the grabbed keyboard sees nothing.
         assert machine.succeed("cat /tmp/keys-node") == "ready\n"
 
     with subtest("the start of an instance without the link of its keyboard fails at once, and leaves it inactive"):

@@ -33,7 +33,6 @@ macro_rules! log {
     }};
 }
 
-/// Why the daemon stops.
 enum Stop {
     /// The device was unplugged, which is no failure.
     Gone,
@@ -65,7 +64,6 @@ fn open(path: &str) -> io::Result<RawDevice> {
     RawDevice::from_fd(node.into())
 }
 
-/// A node of the device, open.
 struct Node<'a> {
     path: &'a str,
     /// RawDevice and not Device, which resyncs after SYN_DROPPED by itself and hides it:
@@ -109,8 +107,7 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// What the node has to read, which is none when it has nothing, and no more than
-    /// `MAX_ROUND_EVENTS`.
+    /// Reads without waiting, and no more than `MAX_ROUND_EVENTS`.
     fn read(&mut self) -> Result<Vec<InputEvent>, Stop> {
         let mut events = Vec::new();
         while events.len() < MAX_ROUND_EVENTS {
@@ -141,7 +138,6 @@ impl<'a> Device<'a> {
         std::iter::once(&mut self.pointer).chain(&mut self.keyboard)
     }
 
-    /// The keys that the nodes hold down.
     fn key_state(&self) -> Result<AttributeSet<KeyCode>, Stop> {
         let mut held = AttributeSet::new();
         for node in self.nodes() {
@@ -177,7 +173,7 @@ impl<'a> Device<'a> {
     }
 
     /// Grabs the nodes once none of their keys is down. Until then, others read the
-    /// events from the nodes themselves, and what is read here is thrown away.
+    /// events from the nodes themselves, and those read here are dropped.
     fn grab(&mut self) -> Result<(), Stop> {
         let mut waiting = false;
         while !self.grab_if_idle()? {
@@ -276,8 +272,7 @@ fn watch(inotify: &Inotify) -> io::Result<()> {
     Ok(())
 }
 
-/// Reads the settings again and gives them to `core`. One that cannot be read leaves the
-/// current ones.
+/// Settings that cannot be read leave the current ones active.
 fn reload(name: &str, current: &mut Resolved, core: &mut Core) {
     match overrides::resolve(name) {
         Ok(next) => {

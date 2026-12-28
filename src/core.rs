@@ -57,15 +57,15 @@ impl From<&DeviceConfig> for Live {
     }
 }
 
-/// What becomes of one device's events on their way to the clones. It holds no file and
-/// reads no clock, so that it can be tested: `daemon::run` reads and writes for it, and
-/// the time is that of the events. The keys of both nodes go through the same bindings.
+/// What becomes of one device's events on their way to the clones: `daemon::run` reads
+/// and writes for it, and the time is that of the events. The keys of both nodes go
+/// through the same bindings.
 pub struct Core {
     live: Live,
     acc: Accelerator,
     keys: Keys,
     scroll: Scroll,
-    /// The mode that was in force at the end of the last frame.
+    /// The mode that was active at the end of the last frame.
     mode: Option<Mode>,
     /// The wheel axes of the device whose high-resolution axis only the clone has, each
     /// with that axis.
@@ -167,13 +167,12 @@ impl Core {
         Ok(out)
     }
 
-    /// Takes the settings as they were read again. When what a frame needs of them has
-    /// changed, everything that was worked out under the old ones starts afresh: what is
-    /// left of the motion, the time of the last frame, and all that scrolling keeps, as
-    /// when the daemon has just started. Otherwise nothing changes: the settings are read
-    /// again for a change of any device's. The keys stay, as the bindings are those of the
-    /// start and `Keys` follows which keys of the device are down, and with them the mode
-    /// in force.
+    /// Takes the settings as they were read again, which they are for a change of any
+    /// device's: nothing changes unless what a frame needs of them has. When it has,
+    /// everything that was worked out under the old ones resets, as when the daemon has
+    /// just started: the remainder of the motion, the time of the last frame, and all
+    /// that scrolling keeps. The keys stay, and with them the active mode: the bindings
+    /// are those of the start, and `Keys` follows which keys of the device are down.
     pub fn reload(&mut self, settings: &DeviceConfig) {
         let next = Live::from(settings);
         if next != self.live {
@@ -183,8 +182,8 @@ impl Core {
         }
     }
 
-    /// What was found to be no number and started afresh since this was last asked, if
-    /// anything was. No valid settings or motion lead there, so it is a bug to be told.
+    /// What was found to be NaN or infinite and was reset since this was last asked, if
+    /// anything was. No valid settings or motion lead there, so it is a bug to report.
     pub fn take_healed(&mut self) -> Option<&'static str> {
         let pointer = std::mem::take(&mut self.acc.healed);
         let scroll = std::mem::take(&mut self.scroll.healed);
@@ -196,10 +195,10 @@ impl Core {
     }
 
     /// A frame as the clones get it, and after it a frame that releases the keys that it
-    /// tapped. The keys go through the bindings first. The motion then goes
-    /// to the mode that is in force after them, or through the curve when none is, and
-    /// comes after the rest, which passes as it is. Every event is made anew, so that
-    /// none carries a time and the kernel stamps them all as it does the motion.
+    /// tapped. The keys go through the bindings first. The motion then goes to the mode
+    /// that is active after them, or through the curve when none is, and comes after the
+    /// rest, which passes as it is. Every event is made anew, so that none carries a time
+    /// and the kernel stamps them all as it does the motion.
     fn frame(&mut self, t_us: u64, events: Vec<InputEvent>) -> [Vec<InputEvent>; 2] {
         let (mut dx, mut dy) = (0i32, 0i32);
         let mut out = Vec::with_capacity(events.len() + 2);
@@ -225,7 +224,7 @@ impl Core {
                 _ => out.push(InputEvent::new(ev.event_type().0, ev.code(), ev.value())),
             }
         }
-        // A mode starts with nothing left of the motion that another took.
+        // A mode starts without the remainder of the motion that another took.
         let mode = self.keys.mode();
         if mode != self.mode {
             self.scroll.reset();
@@ -352,7 +351,6 @@ mod tests {
         Core::new(&settings, &caps(&[], &[]), &caps(&[], &[]))
     }
 
-    /// Feeds what one round read of each node.
     fn feed_round(
         core: &mut Core,
         reads: [Vec<InputEvent>; 2],
@@ -501,7 +499,7 @@ mod tests {
             [[(WHEEL_HI, -240), (WHEEL, -2)]]
         );
         assert_eq!(feed(&mut core, &[(Y, 30), (SYN, 0)], &[]), [[(Y, 60)]]);
-        // What was left of the motion is gone when the mode is entered again.
+        // The remainder is gone when the mode is entered again.
         let read = [(MIDDLE, 1), (Y, 1), (SYN, 0), (MIDDLE, 0), (Y, 1), (SYN, 0)];
         feed(&mut core, &read, &[]);
         let read = [(MIDDLE, 1), (Y, 14), (SYN, 0), (Y, 1), (SYN, 0)];
@@ -562,7 +560,7 @@ mod tests {
         ]));
         // 14 counts and 1 make a notch.
         let a_notch = [vec![(WHEEL_HI, -112)], vec![(WHEEL_HI, -8), (WHEEL, -1)]];
-        // LEFT is let go under RIGHT, which was pressed after it and stays in force.
+        // LEFT is released under RIGHT, which was pressed after it and stays active.
         let read = [
             (LEFT, 1),
             (SYN, 0),
@@ -574,7 +572,7 @@ mod tests {
             (SYN, 0),
         ];
         assert_eq!(feed(&mut core, &read, &[]), a_notch);
-        // RIGHT is let go over a toggled mode that is the same as its own.
+        // RIGHT is released over a toggled mode that is the same as its own.
         let read = [(MIDDLE, 1), (Y, 14), (SYN, 0), (RIGHT, 0), (Y, 1), (SYN, 0)];
         assert_eq!(feed(&mut core, &read, &[]), a_notch);
     }
@@ -674,7 +672,7 @@ mod tests {
         };
         let key = |t_ms, value| vec![at(t_ms, (F1, value)), at(t_ms, (SYN, 0))];
         assert!(feed_round(&mut core, [vec![], key(0, 1)], &[]).is_empty());
-        // The key is let go after the motion, all of which scrolls: more than a notch,
+        // The key is released after the motion, all of which scrolls: more than a notch,
         // after which the key does not tap.
         let mut scrolled = vec![vec![(WHEEL_HI, -32)]; 5];
         scrolled[3].push((WHEEL, -1));
@@ -684,7 +682,7 @@ mod tests {
             feed_round(&mut core, [motion(11), key(16, 1)], &[]),
             vec![vec![(Y, 8)]; 5]
         );
-        // At one time, the key counts first: it is let go without motion, and taps.
+        // At one time, the key counts first: it is released without motion, and taps.
         let moved = vec![at(20, (Y, 4)), at(20, (SYN, 0))];
         assert_eq!(
             feed_round(&mut core, [moved, key(20, 0)], &[]),

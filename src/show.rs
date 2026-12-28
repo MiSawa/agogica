@@ -35,8 +35,8 @@ fn nix(v: &Value) -> String {
     }
 }
 
-/// The settings in force: as a table that marks the temporary changes, or in a format
-/// to keep. `changed` leaves only the marked keys, which are never those of `[keys]`.
+/// The active settings. `changed` leaves only the keys that the table marks, which are
+/// never those of `[keys]`.
 pub fn show(name: &str, r: &Resolved, format: Format, changed: bool) -> String {
     let (base, now) = (r.base.full(), r.settings.full());
     // Also what a change of mode took the value of.

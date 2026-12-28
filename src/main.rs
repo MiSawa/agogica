@@ -196,7 +196,7 @@ fn print(text: &str) -> Result<(), String> {
     }
 }
 
-/// The settings in force, with a warning when temporary changes are passed over.
+/// The active settings, with a warning when temporary changes are ignored.
 fn resolve(name: &str) -> Result<overrides::Resolved, String> {
     let resolved = overrides::resolve(name)?;
     if let Some(warning) = resolved.warning(name) {
@@ -205,8 +205,8 @@ fn resolve(name: &str) -> Result<overrides::Resolved, String> {
     Ok(resolved)
 }
 
-/// The zsh completion, which calls this binary by its path as nix/drv/agogica.nix has
-/// it call the installed one.
+/// The zsh completion, which calls this binary by its path. nix/drv/agogica.nix installs
+/// the same script with the path of the installed binary.
 fn completion(exe: &Path) -> Result<String, String> {
     let exe = exe.to_str().ok_or("the path of agogica is not UTF-8")?;
     Ok(include_str!("completion.zsh").replace("@agogica@", &exe.replace('\'', r"'\''")))
