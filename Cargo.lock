@@ -9,6 +9,7 @@ dependencies = [
  "bpaf",
  "evdev",
  "libc",
+ "nix",
  "toml",
 ]
 

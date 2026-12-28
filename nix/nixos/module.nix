@@ -336,7 +336,7 @@ let
         ];
         DevicePolicy = "closed";
         # The nodes are only read: the grab and the other requests of evdev ask for no
-        # write access, and a node that cannot be opened for writing is opened without.
+        # write access, and the daemon opens them for reading.
         DeviceAllow = [
           "/dev/uinput rw"
           "${link "pointer"} r"

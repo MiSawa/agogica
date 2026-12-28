@@ -6,9 +6,12 @@ use crate::overrides;
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode, PropType, RelativeAxisCode};
-use std::ffi::CString;
+use nix::poll::{PollFd, PollFlags, poll};
+use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
+use std::fs::OpenOptions;
 use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+use std::os::unix::fs::OpenOptionsExt;
 use std::time::{Duration, Instant};
 
 const EVIOCSCLOCKID: libc::Ioctl = 0x4004_45a0;
@@ -25,10 +28,6 @@ macro_rules! log {
     }};
 }
 
-fn errno() -> io::Error {
-    io::Error::last_os_error()
-}
-
 fn is_relative_pointer(dev: &RawDevice) -> bool {
     let rel_xy = dev.supported_relative_axes().is_some_and(|r| {
         r.contains(RelativeAxisCode::REL_X) && r.contains(RelativeAxisCode::REL_Y)
@@ -36,18 +35,24 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
     rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
 }
 
-/// Makes the reads of a node return at once, and its events carry the monotonic clock:
-/// the times are only used for intervals, which it measures even when the wall clock is
-/// set, and those of two nodes are compared.
-fn set_up(dev: &RawDevice) -> Result<(), String> {
-    let fd = dev.as_raw_fd();
+/// Opens a node so that its reads return at once, and for reading only: the grab and the
+/// other requests of evdev ask for no write access, and nothing is written to a node.
+fn open(path: &str) -> io::Result<RawDevice> {
+    let node = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    RawDevice::from_fd(node.into())
+}
+
+/// Makes the events of a node carry the monotonic clock: the times are only used for
+/// intervals, which it measures even when the wall clock is set, and those of two nodes
+/// are compared.
+fn set_clock(dev: &RawDevice) -> io::Result<()> {
     let clock: libc::c_int = libc::CLOCK_MONOTONIC;
-    if unsafe { libc::ioctl(fd, EVIOCSCLOCKID, &clock as *const libc::c_int) } < 0 {
-        return Err(format!("EVIOCSCLOCKID: {}", errno()));
-    }
-    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
-        return Err(format!("O_NONBLOCK: {}", errno()));
+    // evdev keeps its own wrapper of this request to itself.
+    if unsafe { libc::ioctl(dev.as_raw_fd(), EVIOCSCLOCKID, &clock as *const libc::c_int) } < 0 {
+        return Err(io::Error::last_os_error());
     }
     Ok(())
 }
@@ -121,45 +126,39 @@ fn grab_if_idle(devs: &mut [RawDevice]) -> io::Result<bool> {
     Ok(true)
 }
 
-fn pollin(fd: RawFd) -> libc::pollfd {
-    libc::pollfd {
-        fd,
-        events: libc::POLLIN,
-        revents: 0,
-    }
+/// Waits until one of `fds` has something to read or has failed, or for `timeout_ms`, and
+/// gives what each of them has. What `PollFlags` cannot name counts as a failure.
+fn wait<'fd>(
+    fds: impl Iterator<Item = BorrowedFd<'fd>>,
+    timeout_ms: Option<u16>,
+) -> io::Result<Vec<PollFlags>> {
+    let mut fds: Vec<PollFd> = fds.map(|fd| PollFd::new(fd, PollFlags::POLLIN)).collect();
+    poll(&mut fds, timeout_ms)?;
+    let has = |fd: &PollFd| fd.revents().unwrap_or(PollFlags::POLLERR);
+    Ok(fds.iter().map(has).collect())
 }
 
 /// Watches for /run/agogica to appear, as it does again after it was removed, and then
-/// for overrides in it. Says whether the directory is there to be watched.
-fn watch(inotify: &OwnedFd) -> bool {
-    let add = |path: &str, mask: u32| {
-        let path = CString::new(path).unwrap();
-        unsafe { libc::inotify_add_watch(inotify.as_raw_fd(), path.as_ptr(), mask) >= 0 }
-    };
-    add("/run", libc::IN_CREATE | libc::IN_MOVED_TO);
-    let changed = libc::IN_CLOSE_WRITE
-        | libc::IN_CREATE
-        | libc::IN_DELETE
-        | libc::IN_MOVED_FROM
-        | libc::IN_MOVED_TO
-        | libc::IN_ATTRIB;
-    add(overrides::RUN_DIR, changed)
-}
-
-fn drain(fd: &OwnedFd) {
-    let mut buf = [0u8; 4096];
-    while unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
+/// for overrides in it, which fails while the directory is not there.
+fn watch(inotify: &Inotify) -> io::Result<()> {
+    let appeared = AddWatchFlags::IN_CREATE | AddWatchFlags::IN_MOVED_TO;
+    let _ = inotify.add_watch("/run", appeared);
+    let changed = AddWatchFlags::IN_CLOSE_WRITE
+        | AddWatchFlags::IN_CREATE
+        | AddWatchFlags::IN_DELETE
+        | AddWatchFlags::IN_MOVED_FROM
+        | AddWatchFlags::IN_MOVED_TO
+        | AddWatchFlags::IN_ATTRIB;
+    inotify.add_watch(overrides::RUN_DIR, changed)?;
+    Ok(())
 }
 
 pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String> {
     // The watch comes before the first load, so that no override is written unseen.
-    let inotify = unsafe { libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC) };
-    if inotify < 0 {
-        return Err(format!("inotify_init1: {}", errno()));
-    }
-    let inotify = unsafe { OwnedFd::from_raw_fd(inotify) };
-    if !watch(&inotify) {
-        log!("cannot watch {} yet: {}", overrides::RUN_DIR, errno());
+    let inotify = Inotify::init(InitFlags::IN_NONBLOCK | InitFlags::IN_CLOEXEC)
+        .map_err(|e| format!("inotify_init1: {}", io::Error::from(e)))?;
+    if let Err(e) = watch(&inotify) {
+        log!("cannot watch {} yet: {e}", overrides::RUN_DIR);
     }
     let mut current = overrides::resolve(name)?;
     if let Some(why) = &current.ignored {
@@ -174,18 +173,15 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     let paths: Vec<&str> = std::iter::once(path).chain(keyboard).collect();
     let mut devs = Vec::new();
     for path in &paths {
-        devs.push(RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?);
+        devs.push(open(path).map_err(|e| format!("{path}: {e}"))?);
     }
     if !is_relative_pointer(&devs[POINTER]) {
         log!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
     }
     for dev in &devs {
-        set_up(dev)?;
+        set_clock(dev).map_err(|e| format!("EVIOCSCLOCKID: {e}"))?;
     }
-    // The nodes, and after them the watch.
-    let mut fds: Vec<libc::pollfd> = devs.iter().map(|dev| pollin(dev.as_raw_fd())).collect();
-    fds.push(pollin(inotify.as_raw_fd()));
     // An error of a node: ENODEV is how the unplugging of the device shows.
     let gone = |what: &str, e: io::Error| match e.raw_os_error() {
         Some(libc::ENODEV) => {
@@ -212,7 +208,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             log!("a key is held down; waiting for its release before grabbing the device");
         }
         waiting = true;
-        unsafe { libc::poll(fds.as_mut_ptr(), devs.len() as libc::nfds_t, -1) };
+        let _ = wait(devs.iter().map(|dev| dev.as_fd()), None);
         for dev in &mut devs {
             if let Err(e) = dev.fetch_events().map(|events| events.count())
                 && e.kind() != io::ErrorKind::WouldBlock
@@ -251,19 +247,19 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     let mut healed = false;
     loop {
         // Rounded up, so that the time has come when the poll returns for it.
-        let timeout = reload_at.map_or(-1, |at| {
-            at.saturating_duration_since(Instant::now()).as_millis() as libc::c_int + 1
-        });
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } < 0 {
-            let e = errno();
-            if e.kind() == io::ErrorKind::Interrupted {
-                continue;
-            }
-            return Err(format!("poll: {e}"));
-        }
-        if fds[devs.len()].revents != 0 {
-            drain(&inotify);
-            watch(&inotify);
+        let until = |at: Instant| at.saturating_duration_since(Instant::now());
+        let timeout_ms = reload_at.map(|at| until(at).as_millis() as u16 + 1);
+        // The nodes, and after them the watch. They are named anew for every wait, as the
+        // nodes cannot be read while they are lent to it.
+        let fds = devs.iter().map(|dev| dev.as_fd()).chain([inotify.as_fd()]);
+        let ready = match wait(fds, timeout_ms) {
+            Ok(ready) => ready,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("poll: {e}")),
+        };
+        if !ready[devs.len()].is_empty() {
+            while inotify.read_events().is_ok_and(|events| !events.is_empty()) {}
+            let _ = watch(&inotify);
             reload_at.get_or_insert(Instant::now() + RELOAD_INTERVAL);
         }
         if reload_at.is_some_and(|at| at <= Instant::now()) {
@@ -290,8 +286,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         // kernel has no more at the end of a frame, and `Core::feed` takes whole frames.
         let mut reads: [Vec<InputEvent>; 2] = Default::default();
         for (node, dev) in devs.iter_mut().enumerate() {
-            let revents = fds[node].revents;
-            if revents & libc::POLLIN != 0 {
+            if ready[node].contains(PollFlags::POLLIN) {
                 loop {
                     match dev.fetch_events() {
                         Ok(events) => reads[node].extend(events),
@@ -299,7 +294,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                         Err(e) => return gone("read", e),
                     }
                 }
-            } else if revents != 0 {
+            } else if !ready[node].is_empty() {
                 return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
             }
         }
