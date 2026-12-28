@@ -270,17 +270,24 @@ testers.runNixOSTest {
         machine.wait_until_fails(f"systemctl is-active agogica-default@{tablet}.service", timeout=SOON)
         machine.succeed(f"{TOOLS} grab 'QEMU QEMU USB Tablet'")
 
-    with subtest("a pointer that no entry matches gets the default curve"):
+    def defaults():
+        """The instances of `default` that are active."""
+        units = machine.succeed("systemctl list-units --plain --no-legend --state=active 'agogica-default@*'")
+        return {line.split()[0] for line in units.splitlines()}
+
+
+    with subtest("a pointer that no entry matches gets the default curve, and neither its clone nor the mouse of an entry does"):
+        # The mouse of the machine has one already.
+        before = defaults()
+        assert f"agogica-default@{node(test.phys)}.service" not in before, before
         since = cursor()
         # A mouse of no entry, for this subtest and the two after it.
         other = Mouse("other-mouse", "beef", "0001")
         other.served(since, "default")
         r = other.collect("move 100 0")
         assert r["out"]["frames"] == [[50, 0]] and r["phys"]["frames"] == [], r
-        # And nothing else does: not the mouse of the entry, and no clone.
         machine.succeed("udevadm settle")
-        units = machine.succeed("systemctl list-units --plain --no-legend --state=active 'agogica-default@*'")
-        assert [line.split()[0] for line in units.splitlines()] == [other.unit], units
+        assert defaults() - before == {other.unit}, defaults()
 
     with subtest("a held button of a snap mode scrolls on its axis only while the motion is mostly along it"):
         # 30 counts down are two notches, and the 3 sideways would be 24 units.
