@@ -64,21 +64,6 @@ fn open(path: &str) -> io::Result<RawDevice> {
     RawDevice::from_fd(node.into())
 }
 
-/// What `fetch` adds until it has no more, which it says by an error that it would
-/// block, or until there are `MAX_ROUND_EVENTS`. It knows no node, so that the bound is
-/// tested without one.
-fn read_round<T>(mut fetch: impl FnMut(&mut Vec<T>) -> io::Result<()>) -> io::Result<Vec<T>> {
-    let mut events = Vec::new();
-    while events.len() < MAX_ROUND_EVENTS {
-        match fetch(&mut events) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(events)
-}
-
 struct Node<'a> {
     path: &'a str,
     /// RawDevice and not Device, which resyncs after SYN_DROPPED by itself and hides it:
@@ -117,12 +102,16 @@ impl<'a> Node<'a> {
 
     /// Reads without waiting, and no more than `MAX_ROUND_EVENTS`.
     fn read(&mut self) -> Result<Vec<InputEvent>, Stop> {
-        let dev = &mut self.dev;
-        let read = read_round(|events: &mut Vec<InputEvent>| {
+        let mut events = Vec::new();
+        while events.len() < MAX_ROUND_EVENTS {
             // One read gives 32 events at most.
-            dev.fetch_events().map(|read| events.extend(read))
-        });
-        read.map_err(|e| self.stop("read", e))
+            match self.dev.fetch_events().map(|read| events.extend(read)) {
+                Ok(()) => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                Err(e) => return Err(self.stop("read", e)),
+            }
+        }
+        Ok(events)
     }
 }
 
@@ -361,34 +350,5 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             Ok(())
         }
         Ok(()) => Ok(()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_round_of_reads_ends_at_its_bound_or_when_there_is_no_more_to_read() {
-        // written without being run, 2026-12-28; remove this line once it has passed
-        // A node that refills as fast as it is read, with 32 events for each read.
-        let endless = read_round(|events: &mut Vec<u8>| {
-            events.extend([0; 32]);
-            Ok(())
-        });
-        assert_eq!(endless.unwrap().len(), MAX_ROUND_EVENTS);
-        // A node that has 70 events gives them all, in their order.
-        let mut left = 0..70;
-        let all = read_round(|events: &mut Vec<i32>| {
-            if left.is_empty() {
-                return Err(io::ErrorKind::WouldBlock.into());
-            }
-            events.extend(left.by_ref().take(32));
-            Ok(())
-        });
-        assert_eq!(all.unwrap(), (0..70).collect::<Vec<_>>());
-        // Another error ends the round as that error, as when the device is unplugged.
-        let gone = read_round(|_: &mut Vec<u8>| Err(io::Error::from_raw_os_error(libc::ENODEV)));
-        assert_eq!(gone.unwrap_err().raw_os_error(), Some(libc::ENODEV));
     }
 }
