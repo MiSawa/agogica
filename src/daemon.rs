@@ -6,19 +6,14 @@ use crate::overrides::{self, Resolved};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
 use evdev::{AttributeSet, EventType, InputEvent, KeyCode, PropType, RelativeAxisCode};
-use nix::poll::{PollFd, PollFlags, poll};
+use nix::poll::{PollFd, PollFlags, PollTimeout, poll};
 use nix::sys::inotify::{AddWatchFlags, InitFlags, Inotify};
 use std::fs::OpenOptions;
 use std::io::{self, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
-use std::time::{Duration, Instant};
 
 const EVIOCSCLOCKID: libc::Ioctl = 0x4004_45a0;
-/// The settings are read again this long after a change of them was seen, so that the
-/// changes that come in that time are read as one, also those of a program that writes
-/// them without end.
-const RELOAD_INTERVAL: Duration = Duration::from_millis(100);
 /// A node gives no more events than this in one round, so that one that refills as fast
 /// as it is read cannot keep the round from ending and its events from being fed. It is
 /// more than a node's kernel queue holds: the rest is read next round, and an unfinished
@@ -153,7 +148,7 @@ fn grab(nodes: &mut [Node<'_>]) -> Result<(), Stop> {
             log!("a key is held down; waiting for its release before grabbing the device");
         }
         waiting = true;
-        let _ = wait(nodes.iter().map(|node| node.dev.as_fd()), None);
+        let _ = wait(nodes.iter().map(|node| node.dev.as_fd()));
         for node in nodes.iter_mut() {
             node.read()?;
         }
@@ -194,14 +189,11 @@ fn keyboard_clone_of(node: &Node<'_>, name: &str) -> io::Result<VirtualDevice> {
         .build()
 }
 
-/// Waits until one of `fds` has something to read or has failed, or for `timeout_ms`.
-/// Which of them it was is not asked: every read returns at once and tells.
-fn wait<'fd>(
-    fds: impl Iterator<Item = BorrowedFd<'fd>>,
-    timeout_ms: Option<u16>,
-) -> io::Result<()> {
+/// Waits until one of `fds` has something to read or has failed. Which of them it was is
+/// not asked: every read returns at once and tells.
+fn wait<'fd>(fds: impl Iterator<Item = BorrowedFd<'fd>>) -> io::Result<()> {
     let mut fds: Vec<PollFd> = fds.map(|fd| PollFd::new(fd, PollFlags::POLLIN)).collect();
-    poll(&mut fds, timeout_ms)?;
+    poll(&mut fds, PollTimeout::NONE)?;
     Ok(())
 }
 
@@ -288,26 +280,17 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
         current.state()
     );
 
-    // When the settings are read again, once a change of them was seen.
-    let mut reload_at: Option<Instant> = None;
     // Said once: a fault that every frame meets would fill the journal.
     let mut healed = false;
     loop {
-        // Rounded up, so that the time has come when the poll returns for it.
-        let until = |at: Instant| at.saturating_duration_since(Instant::now());
-        let timeout_ms = reload_at.map(|at| until(at).as_millis() as u16 + 1);
         let fds = nodes.iter().map(|node| node.dev.as_fd());
-        if let Err(e) = wait(fds.chain([inotify.as_fd()]), timeout_ms)
+        if let Err(e) = wait(fds.chain([inotify.as_fd()]))
             && e.kind() != io::ErrorKind::Interrupted
         {
             return Err(format!("poll: {e}").into());
         }
         if inotify.read_events().is_ok() {
             let _ = watch(&inotify);
-            reload_at.get_or_insert(Instant::now() + RELOAD_INTERVAL);
-        }
-        if reload_at.is_some_and(|at| at <= Instant::now()) {
-            reload_at = None;
             reload(name, &mut current, &mut core);
         }
         // Every node is read before an event of any counts, as the events count in the
