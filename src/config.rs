@@ -520,19 +520,13 @@ fn read(path: &Path, follow: bool) -> io::Result<Table> {
             "larger than {MAX_FILE_LEN} bytes"
         )));
     }
-    if !follow && nests_without_limit(&text) {
+    // Inline tables nest past the limit of the parser, which holds for them and for a
+    // dotted key each but not for the two together, until the stack is used up. Nothing
+    // that a temporary change may set needs one.
+    if !follow && text.contains('{') {
         return Err(io::Error::other("`{` is not allowed in temporary changes"));
     }
     text.parse().map_err(io::Error::other)
-}
-
-/// Whether parsing the text may use up the stack. The parser stops at 80 levels of arrays
-/// and inline tables and at 80 keys in a dotted key, but each inline table starts a dotted
-/// key anew: 70 of them with 70 keys each are 4900 tables in one another, in 10 KB. Without
-/// an inline table, the deepest is a table header with a dotted key and an array under it,
-/// 240 levels. No temporary change needs one, and `try` writes none.
-fn nests_without_limit(text: &str) -> bool {
-    text.contains('{')
 }
 
 /// Why a settings file cannot be used, as it is shown. The reason quotes the file, which
@@ -694,9 +688,8 @@ pub fn assign(r: &Resolved, args: &[String]) -> Result<Resolved, String> {
 }
 
 /// `reset` with keys: those keys back to what is configured. When the mode in force goes
-/// with them, so do the changes to its curve, as when `try` names another mode: they are
-/// returned, as they were not named.
-pub fn unassign(r: &Resolved, keys: &[String]) -> Result<(Resolved, Vec<String>), String> {
+/// with them, so do the changes to its curve, as when `try` names another mode.
+pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
     let mut changes = r.changes.clone();
     for k in keys {
         let key = tunable_key(k)?;
@@ -713,15 +706,12 @@ pub fn unassign(r: &Resolved, keys: &[String]) -> Result<(Resolved, Vec<String>)
         });
     }
     let mode = |c: &DeviceConfig| c.full().remove("pointer.mode");
-    let mut with_mode = Vec::new();
     if !changes.contains_key("pointer.mode") && mode(&r.settings) != mode(&r.base) {
-        with_mode.extend(changes.keys().filter(|key| of_curve(key)).cloned());
         changes.retain(|key, _| !of_curve(key));
     }
-    let left = Resolved::new(r.base.clone(), changes).map_err(|e| {
+    Resolved::new(r.base.clone(), changes).map_err(|e| {
         format!("the changes that are left are not valid without those keys: {e}")
-    })?;
-    Ok((left, with_mode))
+    })
 }
 
 /// Writes the override with these changes, or removes it when no change is left.
@@ -1106,13 +1096,9 @@ mod tests {
 
     // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
-    fn inline_tables_are_found_before_the_parser_meets_them() {
-        // Not parsed here: it would end the test run as it would end the daemon.
-        let open = format!("{} = {{ ", ["a"; 70].join(".")).repeat(70);
-        assert!(nests_without_limit(&format!("{open}a = 1{}", " }".repeat(70))));
-        // What `try` writes has none, also with the points of a curve.
+    fn try_writes_no_inline_table_which_an_override_may_not_have() {
         let r = assign(&configured(), &args(&LUT)).unwrap();
-        assert!(!nests_without_limit(&override_text(&r.changes)));
+        assert!(!override_text(&r.changes).contains('{'));
     }
 
     #[test]
@@ -1193,12 +1179,9 @@ mod tests {
             keys(&lut),
             ["pointer.mode", "pointer.points", "pointer.step"]
         );
-        assert_eq!(
-            unassign(&r, &args(&["pointer.mode"])).unwrap(),
-            (flat(), args(&["pointer.accel", "pointer.offset"]))
-        );
+        assert_eq!(unassign(&r, &args(&["pointer.mode"])).unwrap(), flat());
         let keys = linear.map(|a| a.split_once('=').unwrap().0);
-        assert_eq!(unassign(&r, &args(&keys)).unwrap(), (flat(), vec![]));
+        assert_eq!(unassign(&r, &args(&keys)).unwrap(), flat());
         for bad in [&["pointer.accel=1"][..], &["pointer.mode=linear"]] {
             assert!(assign(&flat(), &args(bad)).is_err(), "{bad:?}");
         }
@@ -1217,7 +1200,7 @@ mod tests {
     #[test]
     fn reset_of_keys_puts_those_back_to_the_configured_values() {
         let r = assign(&configured(), &args(&["pointer.sens=0.5", "pointer.cap=5"])).unwrap();
-        let (capped, _) = unassign(&r, &args(&["pointer.cap", "pointer.cap"])).unwrap();
+        let capped = unassign(&r, &args(&["pointer.cap", "pointer.cap"])).unwrap();
         assert_eq!(keys(&capped), ["pointer.sens"]);
         assert_eq!(
             capped.settings.pointer,
@@ -1225,7 +1208,7 @@ mod tests {
         );
         assert_eq!(
             unassign(&r, &args(&["pointer.cap", "pointer.sens"])).unwrap(),
-            (configured(), vec![])
+            configured()
         );
         for (bad, message) in [
             ("pointer.accel", "pointer.accel has no temporary change"),
@@ -1239,16 +1222,12 @@ mod tests {
     #[test]
     fn reset_of_a_changed_mode_takes_the_changes_to_its_curve_along() {
         let r = assign(&configured(), &args(&LUT)).unwrap();
-        for (keys, along) in [
-            (&["pointer.mode"][..], &["pointer.points", "pointer.step"][..]),
-            (&["pointer.mode", "pointer.step"], &["pointer.points"]),
-            (&["pointer.mode", "pointer.points", "pointer.step"], &[]),
+        for keys in [
+            &["pointer.mode"][..],
+            &["pointer.mode", "pointer.step"],
+            &["pointer.mode", "pointer.points", "pointer.step"],
         ] {
-            assert_eq!(
-                unassign(&r, &args(keys)).unwrap(),
-                (configured(), args(along)),
-                "{keys:?}"
-            );
+            assert_eq!(unassign(&r, &args(keys)).unwrap(), configured(), "{keys:?}");
         }
         for (keys, message) in [
             (
@@ -1265,8 +1244,8 @@ mod tests {
         // A mode that is changed to the configured one takes nothing along when it goes.
         let same = ["pointer.mode=linear", "pointer.accel=1"];
         let r = assign(&configured(), &args(&same)).unwrap();
-        let (left, along) = unassign(&r, &args(&["pointer.mode"])).unwrap();
-        assert_eq!((keys(&left), along), (vec!["pointer.accel"], vec![]));
+        let left = unassign(&r, &args(&["pointer.mode"])).unwrap();
+        assert_eq!(keys(&left), ["pointer.accel"]);
     }
 
     #[test]
@@ -1625,7 +1604,7 @@ BTN_TASK = { toggle = 'scroll_x' }
             (r.settings.scroll.step, r.settings.scroll.idle_ms),
             (30.0, 500)
         );
-        let (r, _) = unassign(&r, &args(&["scroll.step"])).unwrap();
+        let r = unassign(&r, &args(&["scroll.step"])).unwrap();
         assert_eq!(keys(&r), ["pointer.sens", "scroll.idle_ms"]);
         assert_eq!(
             (r.settings.scroll.step, r.settings.scroll.idle_ms),
@@ -1657,7 +1636,7 @@ BTN_TASK = { toggle = 'scroll_x' }
             unassign(&r, &args(&["scroll.release_angle"])).unwrap_err(),
             "the changes that are left are not valid without those keys: scroll.release_angle: must be more than snap_angle and less than 45 degrees"
         );
-        let (r, _) = unassign(&r, &args(&["scroll.snap_angle"])).unwrap();
+        let r = unassign(&r, &args(&["scroll.snap_angle"])).unwrap();
         let scroll = &r.settings.scroll;
         assert_eq!((scroll.snap_angle, scroll.release_angle), (15.0, 44.0));
         for bad in [

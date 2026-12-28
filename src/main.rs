@@ -160,10 +160,10 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
 
     let name = device(dir);
     let node = positional::<String>("DEVNODE")
-        .help("event node of the pointer, e.g. /dev/input/event5");
+        .help("the event node of the pointer, as in /dev/input/event5");
     let keyboard = long("keyboard")
-        .help("the node of the keyboard that is part of the same device, to serve with it")
-        .argument::<String>("PATH")
+        .help("the event node of the keyboard that is part of the same device, to serve with it")
+        .argument::<String>("DEVNODE")
         .optional();
     let daemon = construct!(Command::Daemon {
         keyboard,
@@ -237,10 +237,10 @@ fn real_main(command: Command) -> Result<(), String> {
         }
         Command::Reset { name, keys } if keys.is_empty() => config::remove_override(&name),
         Command::Reset { name, keys } => {
-            let (next, with_mode) = config::unassign(&resolve(&name)?, &keys)?;
+            let current = resolve(&name)?;
+            let next = config::unassign(&current, &keys)?;
             config::write_override(&name, &next.changes)?;
-            let line = |key: &String| format!("{key}: also reset, as pointer.mode is\n");
-            print(&with_mode.iter().map(line).collect::<String>())
+            print(&show::changes(&current.settings, &next.settings))
         }
         Command::Check { file } => config::read_settings(&file).map(drop),
         Command::Completions => {
