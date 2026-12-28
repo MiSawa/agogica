@@ -59,8 +59,8 @@ let
         to 180. It is the correction: when rolling the ball sideways drifts the cursor 10
         degrees clockwise, set -10. Applied first: the curve reads the speed of the corrected
         motion, and `calib_x`/`calib_y` and `sens_x`/`sens_y` act on the corrected axes.
-        Must be within 45 degrees of `angle_y`; the same value in both is a plain rotation.
-        Unset is 0.
+        Must be within 45 degrees of `angle_y`, the two compared as numbers (179 and -179
+        are 358 apart); the same value in both is a plain rotation. Unset is 0.
       '';
       angle_y = number "Like `angle_x`, for the direction of vertical counts.";
       accel = number "Linear, must be set: half the gain growth per count/ms (0 or more).";
