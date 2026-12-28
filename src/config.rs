@@ -209,39 +209,6 @@ impl PointerConfig {
             curve,
         })
     }
-
-    /// Every key as `try` and `reset` take it, in the order they are shown, each with its
-    /// value when it has one: a key of the curve has none under another mode.
-    pub fn entries(&self) -> [(&'static str, Option<Value>); 14] {
-        let (mode, [accel, offset, cap, step], points) = match &self.curve {
-            Curve::Identity => (None, [None; 4], None),
-            Curve::Linear { accel, offset, cap } => {
-                let numbers = [Some(*accel), Some(*offset), *cap, None];
-                (Some("linear"), numbers, None)
-            }
-            Curve::Lut { step, points } => {
-                let numbers = [None, None, None, Some(*step)];
-                (Some("lut"), numbers, Some(points))
-            }
-        };
-        let points = points.map(|points| points.iter().copied().map(Value::Float).collect());
-        [
-            ("pointer.mode", mode.map(Value::from)),
-            ("pointer.sens", Some(self.sens.into())),
-            ("pointer.sens_x", Some(self.sens_x.into())),
-            ("pointer.sens_y", Some(self.sens_y.into())),
-            ("pointer.calib", Some(self.calib.into())),
-            ("pointer.calib_x", Some(self.calib_x.into())),
-            ("pointer.calib_y", Some(self.calib_y.into())),
-            ("pointer.angle_x", Some(self.angle_x.into())),
-            ("pointer.angle_y", Some(self.angle_y.into())),
-            ("pointer.accel", accel.map(Value::Float)),
-            ("pointer.offset", offset.map(Value::Float)),
-            ("pointer.cap", cap.map(Value::Float)),
-            ("pointer.step", step.map(Value::Float)),
-            ("pointer.points", points.map(Value::Array)),
-        ]
-    }
 }
 
 impl ScrollConfig {
@@ -283,17 +250,6 @@ impl ScrollConfig {
                 idle_ms,
             }),
         }
-    }
-
-    /// As those of `[pointer]`. Each has a value.
-    pub fn entries(&self) -> [(&'static str, Option<Value>); 5] {
-        [
-            ("scroll.step", Some(self.step.into())),
-            ("scroll.window", Some(self.window.into())),
-            ("scroll.snap_angle", Some(self.snap_angle.into())),
-            ("scroll.release_angle", Some(self.release_angle.into())),
-            ("scroll.idle_ms", Some(self.idle_ms.into())),
-        ]
     }
 }
 
@@ -427,10 +383,40 @@ impl DeviceConfig {
     }
 
     /// Every key that `try` and `reset` take, in the order they are shown, each with its
-    /// value when it has one.
-    pub fn entries(&self) -> Vec<(&'static str, Option<Value>)> {
-        let (pointer, scroll) = (self.pointer.entries(), self.scroll.entries());
-        pointer.into_iter().chain(scroll).collect()
+    /// value when it has one: a key of the curve has none under another mode.
+    pub fn entries(&self) -> [(&'static str, Option<Value>); 19] {
+        let (pointer, scroll) = (&self.pointer, &self.scroll);
+        let (mode, accel, offset, cap, step, points) = match &pointer.curve {
+            Curve::Identity => (None, None, None, None, None, None),
+            Curve::Linear { accel, offset, cap } => {
+                (Some("linear"), Some(*accel), Some(*offset), *cap, None, None)
+            }
+            Curve::Lut { step, points } => {
+                (Some("lut"), None, None, None, Some(*step), Some(points))
+            }
+        };
+        let points = points.map(|points| points.iter().copied().map(Value::Float).collect());
+        [
+            ("pointer.mode", mode.map(Value::from)),
+            ("pointer.sens", Some(pointer.sens.into())),
+            ("pointer.sens_x", Some(pointer.sens_x.into())),
+            ("pointer.sens_y", Some(pointer.sens_y.into())),
+            ("pointer.calib", Some(pointer.calib.into())),
+            ("pointer.calib_x", Some(pointer.calib_x.into())),
+            ("pointer.calib_y", Some(pointer.calib_y.into())),
+            ("pointer.angle_x", Some(pointer.angle_x.into())),
+            ("pointer.angle_y", Some(pointer.angle_y.into())),
+            ("pointer.accel", accel.map(Value::Float)),
+            ("pointer.offset", offset.map(Value::Float)),
+            ("pointer.cap", cap.map(Value::Float)),
+            ("pointer.step", step.map(Value::Float)),
+            ("pointer.points", points.map(Value::Array)),
+            ("scroll.step", Some(scroll.step.into())),
+            ("scroll.window", Some(scroll.window.into())),
+            ("scroll.snap_angle", Some(scroll.snap_angle.into())),
+            ("scroll.release_angle", Some(scroll.release_angle.into())),
+            ("scroll.idle_ms", Some(scroll.idle_ms.into())),
+        ]
     }
 
     /// Every key that has a value, each as `table.key`, and each binding as `keys.NAME`.
