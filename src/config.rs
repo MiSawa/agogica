@@ -677,6 +677,7 @@ mod tests {
 
     #[test]
     fn whole_angles_45_degrees_apart_are_accepted_and_46_refused() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         for x in -180..=180 {
             for (by, accepted) in [(45, true), (46, false)] {
                 // Past 180 the other angle is the same one counted the other way round.
@@ -688,6 +689,8 @@ mod tests {
             }
         }
         assert!(parse("angle_x=-127.8\nangle_y=-172.8").is_ok());
+        // The margin for decimals is far less than a hundredth of a degree.
+        assert!(parse("angle_x=-127.8\nangle_y=-172.81").is_err());
     }
 
     #[test]
