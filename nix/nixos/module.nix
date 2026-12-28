@@ -307,11 +307,16 @@ let
         # write access, and the daemon opens them for reading.
         DeviceAllow = [ "/dev/uinput rw" ] ++ map (side: "${link side} r") sides;
         CapabilityBoundingSet = "";
+        NoNewPrivileges = true;
+        ProtectSystem = "strict";
         ProtectHome = true;
+        PrivateTmp = true;
         PrivateNetwork = true;
+        IPAddressDeny = "any";
         RestrictAddressFamilies = "none";
         RestrictNamespaces = true;
         RestrictRealtime = true;
+        RestrictSUIDSGID = true;
         LockPersonality = true;
         MemoryDenyWriteExecute = true;
         ProtectKernelModules = true;
@@ -327,6 +332,7 @@ let
           "@system-service"
           "~@privileged @resources"
         ];
+        UMask = "0077";
       };
     };
 in
