@@ -147,7 +147,10 @@ impl Core {
             self.partial[node].cut = !reads[node].back().is_some_and(is_report);
             reads[node].clear();
             let other = 1 - node;
-            let whole = reads[other].iter().rposition(is_sync).map_or(0, |last| last + 1);
+            let whole = reads[other]
+                .iter()
+                .rposition(is_sync)
+                .map_or(0, |last| last + 1);
             for _ in 0..whole {
                 self.take(other, live, reads, key_state, out)?;
             }
@@ -969,7 +972,10 @@ mod tests {
         scrolled[3].push((WHEEL, -1));
         assert_eq!(feed_round(&mut core, [motion(1), key(6, 0)], &[]), scrolled);
         // The key is pressed after the motion, which is the pointer's.
-        assert_eq!(feed_round(&mut core, [motion(11), key(16, 1)], &[]), vec![vec![(Y, 8)]; 5]);
+        assert_eq!(
+            feed_round(&mut core, [motion(11), key(16, 1)], &[]),
+            vec![vec![(Y, 8)]; 5]
+        );
         // At one time, the key counts first: it is let go without motion, and taps.
         let moved = vec![at(20, (Y, 4)), at(20, (SYN, 0))];
         assert_eq!(

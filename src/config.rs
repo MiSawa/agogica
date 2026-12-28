@@ -286,7 +286,11 @@ impl ScrollConfig {
         let window = take(t, "window", Self::DEFAULT.window)?;
         ensure(window >= 1.0, "window", "must be at least 1")?;
         let snap_angle = take(t, "snap_angle", Self::DEFAULT.snap_angle)?;
-        ensure(snap_angle > 0.0, "snap_angle", "must be more than 0 degrees")?;
+        ensure(
+            snap_angle > 0.0,
+            "snap_angle",
+            "must be more than 0 degrees",
+        )?;
         let release_angle = take(t, "release_angle", Self::DEFAULT.release_angle)?;
         // Below 45 degrees: a steady diagonal is no further than that from the axis it is
         // nearer to, and would never release it.
@@ -709,9 +713,8 @@ pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
     if !changes.contains_key("pointer.mode") && mode(&r.settings) != mode(&r.base) {
         changes.retain(|key, _| !of_curve(key));
     }
-    Resolved::new(r.base.clone(), changes).map_err(|e| {
-        format!("the changes that are left are not valid without those keys: {e}")
-    })
+    Resolved::new(r.base.clone(), changes)
+        .map_err(|e| format!("the changes that are left are not valid without those keys: {e}"))
 }
 
 /// Writes the override with these changes, or removes it when no change is left.
@@ -922,8 +925,14 @@ mod tests {
         assert!(lut(1024).is_ok());
         assert_eq!(lut(1025).unwrap_err(), "points: need at most 1024 points");
         for (lacking, message) in [
-            ("mode='linear'\naccel=1", "offset: must be set for mode linear"),
-            ("mode='linear'\noffset=1", "accel: must be set for mode linear"),
+            (
+                "mode='linear'\naccel=1",
+                "offset: must be set for mode linear",
+            ),
+            (
+                "mode='linear'\noffset=1",
+                "accel: must be set for mode linear",
+            ),
             ("mode='lut'\npoints=[0,1]", "step: must be set for mode lut"),
             ("mode='lut'\nstep=1", "points: must be set for mode lut"),
         ] {
@@ -1091,7 +1100,10 @@ mod tests {
         fs::remove_file(&path).unwrap();
         let e = e.unwrap_err();
         let why = e.strip_prefix(&format!("{}: ", path.display())).unwrap();
-        assert!(why.contains("[2J") && !why.contains(char::is_control), "{e}");
+        assert!(
+            why.contains("[2J") && !why.contains(char::is_control),
+            "{e}"
+        );
     }
 
     // written without being run, 2026-12-28; remove this line once it has passed
