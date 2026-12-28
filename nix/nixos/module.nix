@@ -2,6 +2,7 @@
   config,
   lib,
   pkgs,
+  utils,
   ...
 }:
 let
@@ -312,15 +313,25 @@ let
   };
   # An instance that started before its keyboard was plugged, as when the pointer's node
   # comes first, cannot open it: it is not in the DeviceAllow that was made at the start.
-  # So the keyboard's node wants this, which starts such an instance again. It does not
-  # stay active, and so runs again at the next plug.
-  keysService = name: {
-    description = "Restart agogica for ${name}, whose keyboard appeared";
-    serviceConfig = {
-      Type = "oneshot";
-      ExecStart = "${config.systemd.package}/bin/systemctl try-restart --no-block agogica-${name}@*.service";
+  # So the keyboard's node wants this, which starts such an instance again. It stays
+  # active while the link is there: systemd starts a unit that a node wants at every
+  # change event of the node while the unit is not active, and agogica-attach sends
+  # such events. It ends with the link, and so runs again at the next plug.
+  keysService =
+    name:
+    let
+      link = "${utils.escapeSystemdPath "/dev/agogica/${name}/keys"}.device";
+    in
+    {
+      description = "Restart agogica for ${name}, whose keyboard appeared";
+      bindsTo = [ link ];
+      after = [ link ];
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${config.systemd.package}/bin/systemctl try-restart --no-block agogica-${name}@*.service";
+      };
     };
-  };
 in
 {
   options.services.agogica = {
@@ -376,8 +387,10 @@ in
                 virtual device, "agogica <name> keyboard". The service may then open the
                 keyboard of any plugged device with this vendor and product. Of two such
                 devices plugged at once, only one gets its keyboard grabbed, and the other
-                is served as without this option. A button for which the device sends the
-                press and the release together cannot be held.
+                is served as without this option. Plugging a second one may take the
+                keyboard from the one that is served, until that is plugged again. A
+                button for which the device sends the press and the release together
+                cannot be held.
               '';
             };
           }

@@ -399,6 +399,13 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         }
         _ => Err(format!("{what}: {e}")),
     };
+    // The keyboard may go while the pointer stays, and that is an error: the instance is
+    // then started again, and serves the pointer alone. When the whole device is
+    // unplugged, the unit ends with the pointer's node, whatever this returns.
+    let lost = |node: usize, what: &str, e: io::Error| match e.raw_os_error() {
+        Some(libc::ENODEV) if node == KEYBOARD => Err("the keyboard is gone".to_string()),
+        _ => gone(what, e),
+    };
     // Until the grab, others read the events from the nodes themselves. The clones come
     // after it, so that a start that cannot grab shows no device.
     let mut waiting = false;
@@ -406,7 +413,13 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         match grab_if_idle(&mut devs) {
             Ok(true) => break,
             Ok(false) => {}
-            Err(e) => return gone("grab", e),
+            Err(e) => {
+                // The nodes are grabbed in their order, so the first that is not grabbed is
+                // the one that could not be.
+                let failed = devs.iter().position(|dev| !dev.is_grabbed());
+                let paths = [path, keyboard.unwrap_or_default()];
+                return gone(&format!("grab {}", paths[failed.unwrap_or(POINTER)]), e);
+            }
         }
         if !waiting {
             eprintln!("a key of the device is down, waiting for its release before grabbing");
@@ -484,11 +497,12 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                 let events: Vec<InputEvent> = match devs[node].fetch_events() {
                     Ok(events) => events.collect(),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => continue,
-                    Err(e) => return gone("read", e),
+                    Err(e) => return lost(node, "read", e),
                 };
                 let frames = match core.feed(node, &live, events, || key_state(&devs)) {
                     Ok(frames) => frames,
-                    Err(e) => return gone("key state", e),
+                    // Of either node: with a keyboard, it is taken as the keyboard's.
+                    Err(e) => return lost(devs.len() - 1, "key state", e),
                 };
                 for frame in frames {
                     // A clone gets its SYN_REPORT only with something before it.
@@ -499,7 +513,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                     }
                 }
             } else if revents != 0 {
-                return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
+                return lost(node, "poll", io::Error::from_raw_os_error(libc::ENODEV));
             }
         }
     }

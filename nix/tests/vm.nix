@@ -92,6 +92,8 @@ testers.runNixOSTest {
     REL_WHEEL, REL_WHEEL_HI_RES = 8, 11
     KEY_HOME, BTN_MIDDLE = 102, 274
     KEY_A, KEY_X, KEY_F1 = 30, 45, 59
+    # The usages by which a HID keyboard reports KEY_A, KEY_F1 and KEY_F2.
+    USAGE_A, USAGE_F1, USAGE_F2 = 4, 58, 59
 
 
     def su(user, cmd):
@@ -143,6 +145,11 @@ testers.runNixOSTest {
 
     def wait_keys(name, down):
         machine.wait_until_succeeds(f'test "$({TOOLS} keys {name})" = "{json.dumps(down)}"', timeout=SOON)
+
+
+    def stroke(usage, fifo):
+        """Presses and releases a key of a fake keyboard in one write: after 250 ms between the two, the kernel repeats the key."""
+        machine.succeed(f"printf 'key {usage}\\nkey\\n' > {fifo}")
 
 
     def watching(name, out):
@@ -405,8 +412,9 @@ testers.runNixOSTest {
                 assert state == ([272] * second, [272] * second), (before, between, first, second, state)
 
     with subtest("a button held while the instance starts is released for a reader that was there before"):
-        machine.succeed(f"systemctl stop {unit}", f"systemd-run --unit=watch {TOOLS} watch {MOUSE} /tmp/watch")
-        machine.wait_until_succeeds("grep -x ready /tmp/watch", timeout=SOON)
+        # written without being run, 2026-12-28; remove this line once it has passed
+        machine.succeed(f"systemctl stop {unit}")
+        reader = watching(MOUSE, "/tmp/watch")
         send("btn 1")
         machine.wait_until_succeeds("grep -x '272 1' /tmp/watch", timeout=SOON)
         since = cursor()
@@ -415,7 +423,7 @@ testers.runNixOSTest {
         send("btn 0")
         machine.wait_until_succeeds("grep -x '272 0' /tmp/watch", timeout=SOON)
         served(since, "test", MOUSE)
-        machine.succeed("systemctl stop watch")
+        machine.succeed(f"systemctl stop {reader}")
         assert collect("btn 1", "btn 0")["out"]["keys"] == [[272, 1], [272, 0]]
 
     with subtest("an instance whose mouse another program has grabbed starts once the grab is released"):
@@ -457,7 +465,7 @@ testers.runNixOSTest {
         machine.succeed(f"test /dev/agogica/test/keys -ef /dev/input/{node(STRAY)}")
         machine.fail("grep -x 'agogica test keyboard' /sys/class/input/*/name")
         reader = watching(STRAY, "/tmp/stray")
-        send("key 4", "key", fifo=f"{FIFO}.3")
+        stroke(USAGE_A, f"{FIFO}.3")
         machine.wait_until_succeeds(f"grep -x '{KEY_A} 0' /tmp/stray", timeout=SOON)
         assert machine.succeed("cat /tmp/stray") == f"ready\n{KEY_A} 1\n{KEY_A} 0\n"
         assert moved("move 100 0") == [[12, 0]]
@@ -473,10 +481,9 @@ testers.runNixOSTest {
         served(since, "test", MOUSE)
         files = {KEYS: "/tmp/keys-node", "agogica test keyboard": "/tmp/keys-clone", "agogica test": "/tmp/mouse-clone"}
         readers = [watching(name, out) for name, out in files.items()]
-        # The keys are named by their usages: 58 is KEY_F1, 59 KEY_F2 and 4 KEY_A.
         # KEY_F1 holds scroll_y, in which the motion of the mouse scrolls. The keyboard
         # repeats the key while it is held, and the daemon reads it before the motion.
-        send("key 58", fifo=f"{FIFO}.4")
+        send(f"key {USAGE_F1}", fifo=f"{FIFO}.4")
         wait_keys(KEYS, [KEY_F1])
         r = collect("move 0 30")
         assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
@@ -484,11 +491,11 @@ testers.runNixOSTest {
         wait_keys(KEYS, [])
         assert moved("move 100 0") == [[12, 0]]
         # KEY_F2 taps KEY_X, which the clone of the mouse has, as it is sent by a binding.
-        send("key 59", "key", fifo=f"{FIFO}.4")
+        stroke(USAGE_F2, f"{FIFO}.4")
         machine.wait_until_succeeds(f"grep -x '{KEY_X} 0' /tmp/mouse-clone", timeout=SOON)
         # KEY_A is not bound, and comes out of the clone of the keyboard. It is the last
         # that the daemon sends, so the readers have all there is once it is there.
-        send("key 4", "key", fifo=f"{FIFO}.4")
+        stroke(USAGE_A, f"{FIFO}.4")
         machine.wait_until_succeeds(f"grep -x '{KEY_A} 0' /tmp/keys-clone", timeout=SOON)
         machine.succeed(*(f"systemctl stop {reader}" for reader in readers))
         assert machine.succeed("cat /tmp/mouse-clone") == f"ready\n{KEY_X} 1\n{KEY_X} 0\n"
