@@ -157,11 +157,7 @@ mod tests {
 
     /// The example settings with the temporary changes of this override.
     fn resolved(file: &str) -> Resolved {
-        let base = DeviceConfig {
-            pointer: PointerConfig::example_trackball(),
-            ..DeviceConfig::DEFAULT
-        };
-        Resolved::new(base, changes_of(file)).unwrap()
+        Resolved::new(DeviceConfig::example(), changes_of(file)).unwrap()
     }
 
     /// Settings with `[scroll]` and `[keys]`, with the temporary changes of this override.

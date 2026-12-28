@@ -247,21 +247,6 @@ mod tests {
     use super::*;
     use crate::pointer::PointerConfig;
 
-    fn parse(s: &str) -> Result<PointerConfig, String> {
-        PointerConfig::from_table(&s.parse::<Table>().unwrap())
-    }
-
-    fn of(pointer: PointerConfig) -> DeviceConfig {
-        DeviceConfig {
-            pointer,
-            ..DeviceConfig::DEFAULT
-        }
-    }
-
-    fn base() -> DeviceConfig {
-        of(PointerConfig::example_trackball())
-    }
-
     /// The text of an override with these changes.
     fn override_text(changes: &Table) -> String {
         file_text(&nest(changes))
@@ -272,11 +257,11 @@ mod tests {
     }
 
     fn configured() -> Resolved {
-        resolved(base(), Ok(None))
+        resolved(DeviceConfig::example(), Ok(None))
     }
 
     fn with_override(file: &str) -> Resolved {
-        resolved(base(), Ok(Some(file.parse().unwrap())))
+        resolved(DeviceConfig::example(), Ok(Some(file.parse().unwrap())))
     }
 
     fn keys(r: &Resolved) -> Vec<&str> {
@@ -291,7 +276,7 @@ mod tests {
 
     #[test]
     fn the_override_is_laid_over_the_base_key_by_key() {
-        assert_eq!(configured().settings, base());
+        assert_eq!(configured().settings, DeviceConfig::example());
         assert_eq!(configured().state(), "configured settings");
         let r = with_override("[pointer]\nsens = 0.5\naccel = 1");
         assert_eq!(
@@ -301,14 +286,15 @@ mod tests {
         assert_eq!((r.state(), &r.ignored), ("temporary changes", &None));
         assert_eq!(
             (keys(&r), &r.base),
-            (vec!["pointer.accel", "pointer.sens"], &base())
+            (vec!["pointer.accel", "pointer.sens"], &DeviceConfig::example())
         );
     }
 
     #[test]
     fn an_override_with_another_mode_takes_the_place_of_the_base_curve() {
         let r = with_override("[pointer]\nmode = 'lut'\nstep = 1\npoints = [0, 1, 3]\nsens_y = 2");
-        let lut = parse("mode='lut'\nsens=0.12\nsens_y=2\nstep=1\npoints=[0,1,3]").unwrap();
+        let lut = "mode='lut'\nsens=0.12\nsens_y=2\nstep=1\npoints=[0,1,3]";
+        let lut = PointerConfig::from_table(&lut.parse().unwrap()).unwrap();
         assert_eq!((r.settings.pointer, r.ignored), (lut, None));
         let r = with_override("[pointer]\nmode = 'linear'\naccel = 1");
         assert_eq!(
@@ -319,7 +305,7 @@ mod tests {
 
     #[test]
     fn an_override_that_cannot_be_used_is_passed_over_as_a_whole() {
-        let unreadable = resolved(base(), Err("not a regular file".into()));
+        let unreadable = resolved(DeviceConfig::example(), Err("not a regular file".into()));
         assert_eq!(unreadable.ignored.as_deref(), Some("not a regular file"));
         for bad in [
             "sens = 1",
@@ -335,7 +321,7 @@ mod tests {
             assert!(r.ignored.is_some(), "{bad}");
             assert_eq!(
                 (&r.settings, keys(&r), r.state()),
-                (&base(), vec![], "configured settings"),
+                (&DeviceConfig::example(), vec![], "configured settings"),
                 "{bad}"
             );
         }
@@ -346,7 +332,7 @@ mod tests {
         let r = with_override("[pointer]\n\"\\u001b[2J\\nforged\" = 1");
         let why = r.ignored.unwrap();
         assert!(why.contains("\\u{1b}[2J\\nforged"), "{why}");
-        let long = resolved(base(), Err("\x1b[2J\nforged ".repeat(100)))
+        let long = resolved(DeviceConfig::example(), Err("\x1b[2J\nforged ".repeat(100)))
             .ignored
             .unwrap();
         assert!(
@@ -378,7 +364,10 @@ mod tests {
         let r = assign(&configured(), &args(&["pointer.sens=0.5"])).unwrap();
         let pointer = PointerConfig::linear(0.5, 0.6, 1.6, Some(10.0));
         let rebuilt = resolved(
-            of(pointer),
+            DeviceConfig {
+                pointer,
+                ..DeviceConfig::DEFAULT
+            },
             Ok(Some(override_text(&r.changes).parse().unwrap())),
         );
         assert_eq!(
@@ -413,7 +402,7 @@ mod tests {
         );
         let r = assign(&r, &args(&["pointer.mode=linear"])).unwrap();
         assert_eq!(keys(&r), ["pointer.mode", "pointer.sens_y"]);
-        assert_eq!(r.settings.pointer.curve, base().pointer.curve);
+        assert_eq!(r.settings.pointer.curve, DeviceConfig::example().pointer.curve);
         assert!(assign(&configured(), &args(&["pointer.mode=lut"])).is_err());
     }
 
@@ -537,17 +526,6 @@ mod tests {
         assert!(e.contains("larger than"), "{e}");
     }
 
-    fn device(s: &str) -> Result<DeviceConfig, String> {
-        DeviceConfig::from_table(&s.parse().unwrap())
-    }
-
-    const KEYS_FILE: &str = "[keys]
-BTN_SIDE = 'KEY_HOME'
-BTN_EXTRA = { hold = 'scroll_y', tap = 'BTN_MIDDLE', tap_ms = 150 }
-BTN_FORWARD = { hold = 'scroll' }
-BTN_TASK = { toggle = 'scroll_x' }
-";
-
     #[test]
     fn an_override_changes_scroll_as_it_changes_pointer() {
         let r = with_override("[scroll]\nstep = 30\n[pointer]\nsens = 0.5");
@@ -568,7 +546,7 @@ BTN_TASK = { toggle = 'scroll_x' }
         let r = with_override("[scroll]\nidle_ms = 1000");
         assert_eq!(
             (r.settings.scroll.idle_ms, &r.settings.pointer),
-            (1000, &base().pointer)
+            (1000, &DeviceConfig::example().pointer)
         );
         let r = with_override("[scroll]\nwindow = 100\nsnap_angle = 10\nrelease_angle = 40");
         let scroll = &r.settings.scroll;
@@ -589,15 +567,17 @@ BTN_TASK = { toggle = 'scroll_x' }
         ] {
             let r = with_override(bad);
             assert!(r.ignored.is_some(), "{bad}");
-            assert_eq!((&r.settings, keys(&r)), (&base(), vec![]), "{bad}");
+            assert_eq!((&r.settings, keys(&r)), (&DeviceConfig::example(), vec![]), "{bad}");
         }
     }
 
     #[test]
     fn an_override_with_keys_is_passed_over_and_the_configured_keys_stay() {
+        let keys = "[keys]\nBTN_SIDE = 'KEY_HOME'".parse().unwrap();
+        let keys = DeviceConfig::from_table(&keys).unwrap().keys;
         let bound = || DeviceConfig {
-            keys: device(KEYS_FILE).unwrap().keys,
-            ..base()
+            keys: keys.clone(),
+            ..DeviceConfig::example()
         };
         for bad in [
             "[keys]\nBTN_LEFT = 'KEY_A'",

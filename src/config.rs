@@ -450,6 +450,17 @@ impl DeviceConfig {
     }
 }
 
+#[cfg(test)]
+impl DeviceConfig {
+    /// The example trackball, and nothing else configured.
+    pub fn example() -> DeviceConfig {
+        DeviceConfig {
+            pointer: PointerConfig::example_trackball(),
+            ..Self::DEFAULT
+        }
+    }
+}
+
 /// The tables of a file, from keys as `table.key`.
 pub fn nest(flat: &Table) -> Table {
     let mut file = Table::new();
@@ -525,21 +536,12 @@ mod tests {
         }
     }
 
-    fn base() -> DeviceConfig {
-        of(PointerConfig::example_trackball())
-    }
-
     /// `[pointer]` as a settings file has it.
     fn written(s: &PointerConfig) -> Table {
         match nest(&of(s.clone()).non_default()).remove("pointer") {
             Some(Value::Table(t)) => t,
             _ => Table::new(),
         }
-    }
-
-    /// The text of an override with these changes.
-    fn override_text(changes: &Table) -> String {
-        file_text(&nest(changes))
     }
 
     #[test]
@@ -703,7 +705,7 @@ mod tests {
         let parse = |s: &str| DeviceConfig::from_table(&s.parse().unwrap());
         let pointer = "[pointer]\nmode='linear'\nsens=1\naccel=0\noffset=0\n";
         let s = parse(pointer).unwrap();
-        assert_eq!(parse(&override_text(&s.non_default())).unwrap(), s);
+        assert_eq!(parse(&file_text(&nest(&s.non_default()))).unwrap(), s);
         assert_eq!(parse("").unwrap().pointer, PointerConfig::DEFAULT);
         assert_eq!(parse("[pointer]").unwrap().pointer, PointerConfig::DEFAULT);
         for bad in [
@@ -725,7 +727,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("agogica-read-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let at = |name: &str| dir.join(name);
-        let settings = override_text(&base().non_default());
+        let settings = file_text(&nest(&DeviceConfig::example().non_default()));
         fs::write(at("good"), &settings).unwrap();
         fs::write(
             at("huge"),
