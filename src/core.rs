@@ -18,9 +18,26 @@ pub const KEYBOARD: usize = 1;
 /// The keys and the relative axes that a node has, or that a clone is made with: a device
 /// node cannot take a key or an axis later.
 #[derive(Clone)]
-pub struct Node {
+pub struct Caps {
     pub keys: AttributeSet<KeyCode>,
     pub axes: AttributeSet<RelativeAxisCode>,
+}
+
+/// What the clone of the pointer is made with: what its node has and what the bindings
+/// add, which are the keys that they send, and the wheel axes when one of them enters a
+/// mode, which scrolls.
+pub fn pointer_clone(bindings: &Bindings, node: &Caps) -> Caps {
+    let mut clone = node.clone();
+    for key in bindings.values().filter_map(Binding::output) {
+        clone.keys.insert(key);
+    }
+    if bindings.values().any(|binding| binding.mode().is_some()) {
+        for (low, high) in WHEELS {
+            clone.axes.insert(low);
+            clone.axes.insert(high);
+        }
+    }
+    clone
 }
 
 /// What a frame needs of the settings that a reload may change.
@@ -69,35 +86,15 @@ fn time_us(ev: &InputEvent) -> u64 {
 }
 
 impl Core {
-    /// The core of a device whose nodes have `nodes`, and what the clone of each is made
-    /// with. The pointer's has what its node has and what the bindings add: the keys that
-    /// they send, and the wheel axes when one of them enters a mode, which scrolls. The
-    /// keyboard's has the keys of its node and nothing else: a lock key lights no LED.
-    pub fn new(bindings: Bindings, nodes: &[Node]) -> (Core, Vec<Node>) {
-        let mut clones = nodes.to_vec();
-        for keyboard in &mut clones[KEYBOARD..] {
-            keyboard.axes = AttributeSet::new();
-        }
-        let pointer = &mut clones[POINTER];
-        for key in bindings.values().filter_map(Binding::output) {
-            pointer.keys.insert(key);
-        }
-        let mut add_hi_res = Vec::new();
-        if bindings.values().any(|binding| binding.mode().is_some()) {
-            for (low, high) in WHEELS {
-                if !pointer.axes.contains(high) {
-                    add_hi_res.push((low.0, high.0));
-                }
-                pointer.axes.insert(low);
-                pointer.axes.insert(high);
-            }
-        }
-        let core = Core {
+    /// The core of a device whose pointer has `node` and whose pointer's clone has `clone`.
+    pub fn new(bindings: Bindings, node: &Caps, clone: &Caps) -> Core {
+        let only_clone = |axis| clone.axes.contains(axis) && !node.axes.contains(axis);
+        let made_up = WHEELS.iter().filter(|(_, high)| only_clone(*high));
+        Core {
             keys: Keys::new(bindings),
-            add_hi_res,
+            add_hi_res: made_up.map(|(low, high)| (low.0, high.0)).collect(),
             ..Core::default()
-        };
-        (core, clones)
+        }
     }
 
     /// Takes what one round of reads gave of each node and returns the frames for the
@@ -734,8 +731,8 @@ mod tests {
         );
     }
 
-    fn node(keys: &[KeyCode], axes: &[RelativeAxisCode]) -> Node {
-        Node {
+    fn caps(keys: &[KeyCode], axes: &[RelativeAxisCode]) -> Caps {
+        Caps {
             keys: keys.iter().collect(),
             axes: axes.iter().collect(),
         }
@@ -743,7 +740,7 @@ mod tests {
 
     // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
-    fn a_clone_has_the_keys_of_its_node_and_the_pointers_also_those_that_the_bindings_send() {
+    fn the_clone_of_the_pointer_has_the_keys_of_its_node_and_those_that_the_bindings_send() {
         let hold = Binding::Hold {
             mode: Mode::ScrollY,
             tap: Some(KeyCode::BTN_MIDDLE),
@@ -754,21 +751,16 @@ mod tests {
             (KeyCode::KEY_F1, hold),
             (KeyCode::KEY_A, Binding::Toggle(Mode::Scroll)),
         ]);
-        let pointer = node(&[KeyCode::BTN_LEFT, KeyCode::BTN_SIDE], &[]);
-        let keys = [KeyCode::KEY_A, KeyCode::KEY_F1];
-        let keyboard = node(&keys, &[RelativeAxisCode::REL_MISC]);
-        let (_, clones) = Core::new(bindings, &[pointer, keyboard]);
-        let keys_of = |node: usize| clones[node].keys.iter().collect::<Vec<_>>();
+        let node = caps(&[KeyCode::BTN_LEFT, KeyCode::BTN_SIDE], &[]);
+        let clone = pointer_clone(&bindings, &node);
         // In the order of their codes, in which KEY_HOME is before the buttons.
-        let of_pointer = [
+        let keys = [
             KeyCode::KEY_HOME,
             KeyCode::BTN_LEFT,
             KeyCode::BTN_MIDDLE,
             KeyCode::BTN_SIDE,
         ];
-        assert_eq!(keys_of(POINTER), of_pointer);
-        assert_eq!(keys_of(KEYBOARD), keys);
-        assert!(clones[KEYBOARD].axes.iter().next().is_none());
+        assert_eq!(clone.keys.iter().collect::<Vec<_>>(), keys);
     }
 
     // written without being run, 2026-12-28; remove this line once it has passed
@@ -779,9 +771,10 @@ mod tests {
         let scroll = || Bindings::from([(KeyCode::BTN_SIDE, Binding::Toggle(Mode::Scroll))]);
         // The axes of the clone of a pointer with these, and the wheels that are made up.
         let made = |bindings: Bindings, axes: &[RelativeAxisCode]| {
-            let (core, clones) = Core::new(bindings, &[node(&[], axes)]);
-            let axes: Vec<RelativeAxisCode> = clones[POINTER].axes.iter().collect();
-            (axes, core.add_hi_res)
+            let node = caps(&[], axes);
+            let clone = pointer_clone(&bindings, &node);
+            let axes: Vec<RelativeAxisCode> = clone.axes.iter().collect();
+            (axes, Core::new(bindings, &node, &clone).add_hi_res)
         };
         // In the order of their codes.
         let all = vec![x, y, hwheel, wheel, wheel_hi, hwheel_hi];

@@ -1,4 +1,4 @@
-use crate::core::{Core, KEYBOARD, Live, Node, POINTER, route};
+use crate::core::{Caps, Core, KEYBOARD, Live, POINTER, pointer_clone, route};
 use crate::overrides;
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
@@ -50,8 +50,8 @@ fn set_up(dev: &RawDevice) -> Result<(), String> {
 }
 
 /// The keys and the relative axes of a node.
-fn node_of(dev: &RawDevice) -> Node {
-    Node {
+fn caps_of(dev: &RawDevice) -> Caps {
+    Caps {
         keys: dev.supported_keys().into_iter().flatten().collect(),
         axes: dev.supported_relative_axes().into_iter().flatten().collect(),
     }
@@ -59,7 +59,7 @@ fn node_of(dev: &RawDevice) -> Node {
 
 /// The clone of the pointer: the keys and the axes are those of `has`, and the rest is as
 /// the device has it.
-fn clone_of(dev: &RawDevice, name: &str, has: &Node) -> io::Result<VirtualDevice> {
+fn clone_of(dev: &RawDevice, name: &str, has: &Caps) -> io::Result<VirtualDevice> {
     let mut b = VirtualDevice::builder()?
         .name(name)
         .input_id(dev.input_id());
@@ -74,10 +74,11 @@ fn clone_of(dev: &RawDevice, name: &str, has: &Node) -> io::Result<VirtualDevice
     b.with_properties(&props)?.build()
 }
 
-/// The clone of the keyboard, which has the keys of `has` and nothing else.
-fn keyboard_clone_of(dev: &RawDevice, name: &str, has: &Node) -> io::Result<VirtualDevice> {
+/// The clone of the keyboard has the keys of its node and nothing else: a lock key lights
+/// no LED.
+fn keyboard_clone_of(dev: &RawDevice, name: &str, node: &Caps) -> io::Result<VirtualDevice> {
     let b = VirtualDevice::builder()?.name(name);
-    b.input_id(dev.input_id()).with_keys(&has.keys)?.build()
+    b.input_id(dev.input_id()).with_keys(&node.keys)?.build()
 }
 
 /// The keys that the nodes hold down.
@@ -213,7 +214,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             }
         }
     }
-    let nodes: Vec<Node> = devs.iter().map(node_of).collect();
+    let nodes: Vec<Caps> = devs.iter().map(caps_of).collect();
     let grabbed = |key: KeyCode| nodes.iter().any(|node| node.keys.contains(key));
     let dead = bindings.keys().filter(|key| !grabbed(**key));
     let dead: Vec<String> = dead.map(|key| format!("{key:?}")).collect();
@@ -223,11 +224,12 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             dead.join(", ")
         );
     }
-    let (mut core, has) = Core::new(bindings, &nodes);
-    let clone = clone_of(&devs[POINTER], &format!("agogica {name}"), &has[POINTER]);
+    let has = pointer_clone(&bindings, &nodes[POINTER]);
+    let mut core = Core::new(bindings, &nodes[POINTER], &has);
+    let clone = clone_of(&devs[POINTER], &format!("agogica {name}"), &has);
     let mut clones = vec![clone.map_err(|e| format!("uinput: {e}"))?];
     if let (Some(dev), Some(path)) = (devs.get(KEYBOARD), keyboard) {
-        let clone = keyboard_clone_of(dev, &format!("agogica {name} keyboard"), &has[KEYBOARD]);
+        let clone = keyboard_clone_of(dev, &format!("agogica {name} keyboard"), &nodes[KEYBOARD]);
         clones.push(clone.map_err(|e| format!("uinput: {e}"))?);
         log!("grabbed {path}, serving as \"agogica {name} keyboard\"");
     }
@@ -308,7 +310,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         }
         for frame in frames {
             // A clone gets its SYN_REPORT only with something before it.
-            for (clone, events) in clones.iter_mut().zip(route(frame, &has[POINTER].keys)) {
+            for (clone, events) in clones.iter_mut().zip(route(frame, &has.keys)) {
                 if !events.is_empty() {
                     clone
                         .emit(&events)
