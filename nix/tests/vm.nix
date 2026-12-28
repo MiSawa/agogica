@@ -233,7 +233,7 @@ testers.runNixOSTest {
         assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
         assert moved("move 100 0") == [[12, 0]]
 
-    with subtest("a held button that is let go without motion taps"):
+    with subtest("a held button that is released without motion taps"):
         r = collect("btn 4", "btn 0")
         assert r["out"] == {"frames": [], "keys": [[BTN_MIDDLE, 1], [BTN_MIDDLE, 0]], "wheel": []}, r
 
@@ -338,7 +338,7 @@ testers.runNixOSTest {
         assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
         reloaded(su("alice", "agogica reset test scroll.step"), BASE)
 
-    with subtest("an override with keys is passed over as a whole, and agogica try refuses keys"):
+    with subtest("an override with keys is ignored as a whole, and agogica try refuses keys"):
         since = cursor()
         machine.succeed("printf '[pointer]\\nsens = 0.5\\n[keys]\\nBTN_LEFT = \"KEY_A\"\\n' > /run/agogica/test.toml")
         logged(since, unit, "temporary changes ignored")

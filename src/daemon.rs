@@ -323,7 +323,7 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
         {
             healed = true;
             log!(
-                "{what} was not a number and starts afresh: this is a bug in agogica, please report it (said once)"
+                "{what} became NaN or infinite and was reset: this is a bug in agogica, please report it (said once)"
             );
         }
         for frame in frames {

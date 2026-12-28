@@ -73,7 +73,7 @@ let
   pointerOption = lib.mkOption {
     type = pointerType;
     default = { };
-    description = "How motion moves the cursor. When unset, motion passes through unchanged. `agogica show <name> --format nix` prints the settings in force as an entry of `devices`, or as `default`, to paste into the configuration.";
+    description = "How motion moves the cursor. When unset, motion passes through unchanged. `agogica show <name> --format nix` prints the active settings as an entry of `devices`, or as `default`, to paste into the configuration.";
   };
 
   scrollOption = lib.mkOption {
@@ -81,7 +81,7 @@ let
     example = {
       step = 20;
     };
-    description = "How motion scrolls while a scroll mode of `keys` is in force.";
+    description = "How motion scrolls while a scroll mode of `keys` is active.";
     type = lib.types.submodule {
       options = {
         step = number ''
@@ -131,10 +131,10 @@ let
       (`scroll.snap_angle`, `scroll.release_angle`): `scroll_snap_x` and
       `scroll_snap_y` start on their axis and come back to it, and `scroll_snap`
       takes the axis that the motion is along. In the set, `hold` names
-      the mode that is in force while the key is held, and `toggle` the mode that each
-      press enters, or leaves when it is in force; a set has one of the two. A key
+      the mode that is active while the key is held, and `toggle` the mode that each
+      press enters, or leaves when it is active; a set has one of the two. A key
       with `hold` sends nothing itself, and takes over from a toggled mode while it is
-      held. With `hold`, `tap` names a key to press and release when the key is let go
+      held. With `hold`, `tap` names a key to press and release when the key is released
       within `tap_ms` milliseconds (200 when unset, from 0 to 10000) and before the
       motion made one notch (`scroll.step`). These settings are read when the device
       is grabbed, and `agogica try` does not change them. An unknown name, or a set

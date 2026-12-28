@@ -181,8 +181,8 @@ pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
             continue;
         }
         let configured = r.base.non_default().contains_key(key);
-        let in_force = r.settings.full().contains_key(key);
-        return Err(if configured && !in_force {
+        let active = r.settings.full().contains_key(key);
+        return Err(if configured && !active {
             format!("{key} has no value because pointer.mode is changed: reset pointer.mode")
         } else {
             format!("{key} has no temporary change")
@@ -315,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn an_override_that_cannot_be_used_is_passed_over_as_a_whole() {
+    fn an_override_that_cannot_be_used_is_ignored_as_a_whole() {
         // written without being run, 2026-12-28; remove this line once it has passed
         let unreadable = resolved(DeviceConfig::example(), Err("not a regular file".into()));
         assert_eq!(unreadable.ignored.as_deref(), Some("not a regular file"));
@@ -340,7 +340,7 @@ mod tests {
     }
 
     #[test]
-    fn the_reason_an_override_is_passed_over_is_one_short_line_of_plain_text() {
+    fn the_reason_an_override_is_ignored_is_one_short_line_of_plain_text() {
         // written without being run, 2026-12-28; remove this line once it has passed
         let r = with_override("[pointer]\n\"\\u001b[2J\\nforged\" = 1");
         let why = r.ignored.unwrap();
@@ -450,12 +450,12 @@ mod tests {
         for bad in [&["pointer.accel=1"][..], &["pointer.mode=linear"]] {
             assert!(assign(&flat(), &args(bad)).is_err(), "{bad:?}");
         }
-        let passed_over = resolved(flat().base, Ok("[pointer]\naccel = 1".parse().unwrap()));
+        let bare = resolved(flat().base, Ok("[pointer]\naccel = 1".parse().unwrap()));
         assert_eq!(
-            passed_over.ignored.as_deref(),
+            bare.ignored.as_deref(),
             Some("pointer.accel: needs pointer.mode (linear or lut)")
         );
-        assert_eq!(passed_over.settings, flat().base);
+        assert_eq!(bare.settings, flat().base);
     }
 
     #[test]
@@ -589,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    fn an_override_with_keys_is_passed_over_and_the_configured_keys_stay() {
+    fn an_override_with_keys_is_ignored_and_the_configured_keys_stay() {
         // written without being run, 2026-12-28; remove this line once it has passed
         let keys = "[keys]\nBTN_SIDE = 'KEY_HOME'".parse().unwrap();
         let keys = DeviceConfig::from_table(&keys).unwrap().keys;

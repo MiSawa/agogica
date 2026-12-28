@@ -114,7 +114,7 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
         name
     })
     .to_options()
-    .descr("the settings in force, with the temporary changes marked")
+    .descr("the active settings, with the temporary changes marked")
     .command("show");
 
     let name = device(dir);

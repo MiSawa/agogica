@@ -546,7 +546,7 @@ mod tests {
     }
 
     #[test]
-    fn what_is_left_of_the_motion_stays_while_the_mode_in_force_does() {
+    fn what_is_left_of_the_motion_stays_while_the_active_mode_does() {
         // written without being run, 2026-12-28; remove this line once it has passed
         let hold = |mode| Binding::Hold {
             mode,
@@ -728,7 +728,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reload_starts_the_motion_afresh_and_leaves_the_held_mode() {
+    fn a_reload_resets_the_motion_and_leaves_the_held_mode() {
         // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollSnapY,
