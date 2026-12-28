@@ -104,12 +104,13 @@ assert lib.assertMsg (evaluates "x" {
 assert lib.assertMsg (evaluates "default" {
   default = { inherit scroll keys; };
 }) "a default with scroll and keys does not evaluate";
+# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   refusals {
     devices = {
       a = device "abcd" "0001";
       b = device "ABCD" "0002";
-      ${lib.strings.replicate 64 "c"} = device "abcd" "0003";
+      ${lib.strings.replicate 61 "c"} = device "abcd" "0003";
     };
     default = { inherit pointer; };
   } == [ ]
@@ -118,7 +119,8 @@ assert refused "same vendor and product" {
   devices.a = device "abcd" "0001";
   devices.b = device "ABCD" "0001";
 };
-assert refused "longer than 64" { devices.${lib.strings.replicate 65 "c"} = device "0001" "0002"; };
+# written without being run, 2026-12-28; remove this line once it has passed
+assert refused "longer than 61" { devices.${lib.strings.replicate 62 "c"} = device "0001" "0002"; };
 assert refused "may not start with -" { devices."-a" = device "0001" "0002"; };
 assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };

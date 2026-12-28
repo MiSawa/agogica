@@ -50,10 +50,12 @@ pub const TUNABLE: [&str; 19] = [
 /// The keys of `[pointer]` that belong to one mode.
 const CURVE_KEYS: [&str; 5] = ["accel", "offset", "cap", "step", "points"];
 
+/// At most 61 characters: the name of the keyboard's clone, "agogica NAME keyboard", is the
+/// longest that is made of it, and uinput takes 78.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')
-        && name.len() <= 64
+        && name.len() <= 61
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -1620,9 +1622,11 @@ BTN_TASK = { toggle = 'scroll_x' }
         }
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn names_are_restricted() {
         assert!(valid_name("mx-ergo") && valid_name("test_1"));
+        assert!(valid_name(&"c".repeat(61)) && !valid_name(&"c".repeat(62)));
         for bad in ["", "../x", "a/b", "a b", ".x", "a@b", "-d"] {
             assert!(!valid_name(bad), "{bad}");
         }

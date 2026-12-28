@@ -430,9 +430,11 @@ in
   config = lib.mkIf cfg.enable {
     assertions =
       lib.mapAttrsToList (name: _: {
-        # agogica refuses other names, and the instance would fail on every start.
-        assertion = builtins.match "[A-Za-z0-9_][A-Za-z0-9_-]{0,63}" name != null;
-        message = "services.agogica.devices.${name}: the name may only have letters, digits, - and _, may not start with -, and may not be longer than 64 characters.";
+        # agogica refuses other names, and the instance would fail on every start. 61
+        # characters are what leaves the name of the keyboard's clone, "agogica <name>
+        # keyboard", within the 78 that uinput takes.
+        assertion = builtins.match "[A-Za-z0-9_][A-Za-z0-9_-]{0,60}" name != null;
+        message = "services.agogica.devices.${name}: the name may only have letters, digits, - and _, may not start with -, and may not be longer than 61 characters.";
       }) cfg.devices
       # Each entry gets a udev rule, and the last rule that matches names the device.
       ++
