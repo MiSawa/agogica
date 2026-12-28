@@ -278,8 +278,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                     if (&next.settings, next.state()) != (&current.settings, current.state()) {
                         log!("settings reloaded: {}", next.state());
                     }
-                    core.reload();
-                    live = Live::from(&next.settings);
+                    core.reload(&mut live, &next.settings);
                     current = next;
                 }
                 Err(e) => log!("keeping the current settings: {e}"),

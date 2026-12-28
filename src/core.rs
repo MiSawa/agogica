@@ -44,6 +44,7 @@ pub fn pointer_clone(bindings: &Bindings, node: &Caps) -> Caps {
 }
 
 /// What a frame needs of the settings that a reload may change.
+#[derive(PartialEq)]
 pub struct Live {
     pointer: PointerTransform,
     scroll: ScrollTransform,
@@ -188,14 +189,20 @@ impl Core {
         Ok(())
     }
 
-    /// Starts afresh what was worked out under the settings that a reload replaced: what
-    /// is left of the motion, the time of the last frame, and all that scrolling keeps,
-    /// as when the daemon has just started. The keys stay, as the bindings are those of
-    /// the start and `Keys` follows which keys of the device are down, and with them the
-    /// mode in force.
-    pub fn reload(&mut self) {
-        self.acc = Accelerator::default();
-        self.scroll = Scroll::default();
+    /// Takes the settings as they were read again. When what a frame needs of them has
+    /// changed, everything that was worked out under the old ones starts afresh: what is
+    /// left of the motion, the time of the last frame, and all that scrolling keeps, as
+    /// when the daemon has just started. Otherwise nothing changes: the settings are read
+    /// again for a change of any device's. The keys stay, as the bindings are those of the
+    /// start and `Keys` follows which keys of the device are down, and with them the mode
+    /// in force.
+    pub fn reload(&mut self, live: &mut Live, settings: &DeviceConfig) {
+        let next = Live::from(settings);
+        if next != *live {
+            *live = next;
+            self.acc = Accelerator::default();
+            self.scroll = Scroll::default();
+        }
     }
 
     /// What was found to be no number and started afresh since this was last asked, if
@@ -336,6 +343,17 @@ mod tests {
         feed_round(core, reads, held)
     }
 
+    /// Settings that double the motion of the pointer.
+    fn double() -> DeviceConfig {
+        DeviceConfig {
+            pointer: PointerConfig {
+                sens: 2.0,
+                ..PointerConfig::DEFAULT
+            },
+            ..DeviceConfig::DEFAULT
+        }
+    }
+
     /// Feeds what one round read of each node to a core that doubles the motion of the
     /// pointer.
     fn feed_round(
@@ -343,13 +361,7 @@ mod tests {
         reads: [Vec<InputEvent>; 2],
         held: &[KeyCode],
     ) -> Vec<Vec<Event>> {
-        let double = Live::from(&DeviceConfig {
-            pointer: PointerConfig {
-                sens: 2.0,
-                ..PointerConfig::DEFAULT
-            },
-            ..DeviceConfig::DEFAULT
-        });
+        let double = Live::from(&double());
         let frames = core
             .feed(&double, reads, || Ok(held.iter().collect()))
             .unwrap();
@@ -692,6 +704,7 @@ mod tests {
         assert_eq!(feed_round(&mut core, reads, &[]), [[(A, 1)], [(A, 0)]]);
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_reload_starts_the_motion_afresh_and_leaves_the_held_mode() {
         let hold = Binding::Hold {
@@ -706,7 +719,8 @@ mod tests {
         // Sideways, which releases the axis, and then 8 units into a notch downwards.
         let read = [(MIDDLE, 1), (X, 40), (SYN, 0), (Y, 1), (SYN, 0)];
         assert_eq!(feed(&mut core, &read, &[]).len(), 2);
-        core.reload();
+        let mut live = Live::from(&double());
+        core.reload(&mut live, &DeviceConfig::DEFAULT);
         // As when the mode is entered: the motion sideways is held back, and a notch
         // downwards is 120 units from here.
         assert!(feed(&mut core, &[(X, 7), (SYN, 0)], &[]).is_empty());
@@ -715,6 +729,21 @@ mod tests {
             [[(WHEEL_HI, -112)]]
         );
         assert_eq!(core.take_healed(), None);
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn a_reload_of_the_same_settings_leaves_what_is_left_of_the_motion() {
+        let mut core = bound();
+        let read = [(MIDDLE, 1), (Y, 14), (SYN, 0)];
+        assert_eq!(feed(&mut core, &read, &[]), [[(WHEEL_HI, -112)]]);
+        let mut live = Live::from(&double());
+        core.reload(&mut live, &double());
+        // The 8 units that were left to the notch.
+        assert_eq!(
+            feed(&mut core, &[(Y, 1), (SYN, 0)], &[]),
+            [[(WHEEL_HI, -8), (WHEEL, -1)]]
+        );
     }
 
     #[test]
