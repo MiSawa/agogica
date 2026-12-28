@@ -375,7 +375,6 @@ mod tests {
 
     #[test]
     fn a_frame_passes_with_its_motion_curved_and_no_times() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = core_with(Bindings::new());
         let frames = feed(
             &mut core,
@@ -389,7 +388,6 @@ mod tests {
 
     #[test]
     fn a_frame_split_over_two_reads_counts_once_whole() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = core_with(Bindings::new());
         feed(&mut core, &[(LEFT, 1), (SYN, 0)], &[]);
         assert!(feed(&mut core, &[(X, 3), (LEFT, 0)], &[]).is_empty());
@@ -402,7 +400,6 @@ mod tests {
 
     #[test]
     fn after_a_drop_the_clone_holds_the_keys_the_device_holds() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         // Released while events were lost, and what was already read is older than that.
         let mut core = core_with(Bindings::new());
         let read = [
@@ -440,7 +437,6 @@ mod tests {
 
     #[test]
     fn after_a_drop_the_rest_of_the_read_is_lost_and_the_next_read_counts() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = core_with(Bindings::new());
         let read = [(DROPPED, 0), (X, 9), (LEFT, 1), (SYN, 0)];
         assert!(feed(&mut core, &read, &[]).is_empty());
@@ -465,7 +461,6 @@ mod tests {
 
     #[test]
     fn a_bound_key_comes_out_as_the_key_it_is_bound_to() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         let read = [
             (RIGHT, 1),
@@ -483,7 +478,6 @@ mod tests {
 
     #[test]
     fn a_held_mode_takes_the_calibrated_motion_from_the_pointer() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         // The key counts before the motion of its frame. 30 counts are two notches.
         let read = [
@@ -511,7 +505,6 @@ mod tests {
 
     #[test]
     fn a_tap_is_pressed_in_one_frame_and_released_in_the_next() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         let read = [(MIDDLE, 1), (SYN, 0), (MIDDLE, 0), (LEFT, 1), (SYN, 0)];
         assert_eq!(
@@ -528,7 +521,6 @@ mod tests {
 
     #[test]
     fn a_wheel_whose_high_resolution_only_the_clone_has_gets_it_added() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let [wheel, wheel_hi] = [RelativeAxisCode(WHEEL.1), RelativeAxisCode(WHEEL_HI.1)];
         let (node, clone) = (caps(&[], &[wheel]), caps(&[], &[wheel, wheel_hi]));
         let mut core = Core::new(&double(), &node, &clone);
@@ -547,7 +539,6 @@ mod tests {
 
     #[test]
     fn what_is_left_of_the_motion_stays_while_the_active_mode_does() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = |mode| Binding::Hold {
             mode,
             tap: None,
@@ -579,7 +570,6 @@ mod tests {
 
     #[test]
     fn after_a_drop_the_keys_that_changed_go_through_the_bindings() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         let held = [KeyCode::BTN_RIGHT, KeyCode::BTN_MIDDLE];
         assert_eq!(
@@ -595,7 +585,6 @@ mod tests {
 
     #[test]
     fn of_the_events_of_the_keyboard_only_the_keys_go_on() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = core_with(Bindings::new());
         let read = [(SCAN, 4), (A, 1), (SYN, 0)];
         assert_eq!(feed_node(&mut core, KEYBOARD, &read, &[]), [[(A, 1)]]);
@@ -603,7 +592,6 @@ mod tests {
 
     #[test]
     fn a_key_of_the_keyboard_holds_a_mode_for_the_motion_of_the_pointer() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollY,
             tap: None,
@@ -623,7 +611,6 @@ mod tests {
 
     #[test]
     fn after_a_drop_on_one_node_the_keys_of_the_other_are_as_it_holds_them() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = core_with(Bindings::new());
         feed_node(&mut core, KEYBOARD, &[(A, 1), (SYN, 0)], &[]);
         feed(&mut core, &[(LEFT, 1), (SYN, 0)], &[]);
@@ -658,7 +645,6 @@ mod tests {
 
     #[test]
     fn the_frames_of_two_nodes_count_in_the_order_of_their_times() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollY,
             tap: Some(KeyCode::KEY_HOME),
@@ -692,7 +678,6 @@ mod tests {
 
     #[test]
     fn the_frames_of_a_node_whose_times_go_back_count_in_their_order() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = core_with(Bindings::new());
         let keys = [(100, (A, 1)), (100, (SYN, 0)), (99, (A, 0)), (99, (SYN, 0))];
         let keys = keys.map(|(t_ms, ev)| at(t_ms, ev)).to_vec();
@@ -702,7 +687,6 @@ mod tests {
 
     #[test]
     fn after_a_drop_the_frames_already_read_of_the_other_node_count() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = core_with(Bindings::new());
         // The state that the drop reads is newer than the press and the release.
         let keys = [(50, (A, 1)), (50, (SYN, 0)), (55, (A, 0)), (55, (SYN, 0))];
@@ -713,7 +697,6 @@ mod tests {
 
     #[test]
     fn drops_on_both_nodes_in_one_round_set_the_keys_once() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = core_with(Bindings::new());
         let asked = std::cell::Cell::new(0);
         let key_state = || -> io::Result<AttributeSet<KeyCode>> {
@@ -729,7 +712,6 @@ mod tests {
 
     #[test]
     fn a_reload_resets_the_motion_and_leaves_the_held_mode() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollSnapY,
             tap: None,
@@ -752,7 +734,6 @@ mod tests {
 
     #[test]
     fn a_reload_of_the_same_settings_leaves_what_is_left_of_the_motion() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         let read = [(MIDDLE, 1), (Y, 14), (SYN, 0)];
         assert_eq!(feed(&mut core, &read, &[]), [[(WHEEL_HI, -112)]]);
@@ -807,7 +788,6 @@ mod tests {
 
     #[test]
     fn the_wheel_axes_come_with_a_mode_and_are_made_up_only_where_the_node_lacks_them() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let [x, y] = [RelativeAxisCode::REL_X, RelativeAxisCode::REL_Y];
         let [(hwheel, hwheel_hi), (wheel, wheel_hi)] = WHEELS;
         let scroll = || Bindings::from([(KeyCode::BTN_SIDE, Binding::Toggle(Mode::Scroll))]);
@@ -843,7 +823,6 @@ mod tests {
 
     #[test]
     fn a_frame_without_motion_leaves_the_time_that_the_next_speed_is_measured_over() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let settings = DeviceConfig {
             pointer: PointerConfig::example_trackball(),
             ..DeviceConfig::DEFAULT

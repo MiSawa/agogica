@@ -282,7 +282,6 @@ mod tests {
 
     #[test]
     fn a_held_key_sends_nothing_and_its_mode_is_active_until_it_is_released() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let k = &mut keys();
         assert!(key(k, EXTRA, 1, 0).is_empty());
         assert_eq!(k.mode(), Some(Mode::ScrollY));
@@ -294,7 +293,6 @@ mod tests {
 
     #[test]
     fn a_key_released_soon_and_without_a_notch_of_motion_taps() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let k = &mut keys();
         key(k, EXTRA, 1, 1000);
         k.moved(0.5);

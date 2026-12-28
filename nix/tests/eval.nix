@@ -84,7 +84,6 @@ let
   keyboardUnit = "dev-agogica-x-%i-keyboard.device";
   # A key of a curve without its mode: the options take it, and the settings file does not.
   # It is built here to fail, and leaves the log of its build.
-  # written without being run, 2026-12-28; remove this line once it has passed
   badSettings =
     testers.testBuildFailure
       (system {

@@ -182,7 +182,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn the_table_marks_the_temporary_changes() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         assert_eq!(
             show("test", &resolved(CHANGED), Format::Table, false),
             "test: 2 temporary changes, which `agogica reset test` drops
@@ -223,7 +222,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn a_device_with_nothing_configured_shows_the_defaults_and_writes_none() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let nothing = || DeviceConfig::from_table(&Table::new()).unwrap();
         let r = Resolved::new(nothing(), Table::new()).unwrap();
         assert_eq!(
@@ -263,7 +261,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn a_change_of_mode_also_marks_the_keys_that_lost_their_value() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         assert_eq!(
             show("test", &resolved(LUT), Format::Table, true),
             "test: 4 temporary changes, which `agogica reset test` drops
@@ -280,7 +277,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn a_change_to_the_configured_value_is_still_a_change() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let r = resolved("[pointer]\nsens = 0.12");
         assert_eq!(
             show("test", &r, Format::Table, true),
@@ -296,7 +292,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn toml_output_is_a_settings_file() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         for changes in ["", CHANGED, LUT] {
             let r = resolved(changes);
             let file = show("test", &r, Format::Toml, false);
@@ -309,7 +304,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn changed_toml_output_is_the_override() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         for (changes, file) in [
             ("", ""),
             (CHANGED, "[pointer]\ncap = 5.0\nsens = 0.5\n"),
@@ -327,7 +321,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn nix_output_assigns_the_option_of_the_device() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         assert_eq!(
             show("2nd-ergo", &resolved(CHANGED), Format::Nix, false),
             "services.agogica.devices.\"2nd-ergo\" = {
@@ -353,7 +346,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn changed_nix_output_sets_the_keys_that_lost_their_value_to_null() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         assert_eq!(
             show("default", &resolved(LUT), Format::Nix, true),
             "services.agogica.default = {
@@ -373,7 +365,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn the_table_lists_scroll_with_marks_and_the_keys_without() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let r = bound("[scroll]\nstep = 30");
         assert_eq!(
             show("test", &r, Format::Table, false),
@@ -406,7 +397,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn toml_output_has_scroll_and_keys_and_the_changed_one_no_keys() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let r = bound("[scroll]\nstep = 30");
         let file = show("test", &r, Format::Toml, false);
         assert_eq!(
@@ -426,7 +416,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn nix_output_has_a_table_for_each_part_that_has_a_key() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let r = bound("[scroll]\nstep = 30\n[pointer]\nsens = 0.5");
         assert_eq!(
             show("test", &r, Format::Nix, false),
@@ -462,7 +451,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn nix_output_writes_numbers_that_nix_reads() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let base = settings(
             "mode='lut'\nsens=1e-300\nstep=1\npoints=[-0.0, 1, 1e6]\nangle_x=-2.5e-7\nangle_y=-0.0",
         );

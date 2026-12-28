@@ -540,7 +540,6 @@ mod tests {
 
     #[test]
     fn rejects_bad_input() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let ok = "mode='linear'\nsens=1\naccel=0.1\noffset=1\n";
         assert!(parse(ok).is_ok());
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,2,2,3]").is_ok());
@@ -656,7 +655,6 @@ mod tests {
 
     #[test]
     fn whole_angles_45_degrees_apart_are_accepted_and_46_refused() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         for x in -180..=180 {
             for (by, accepted) in [(45, true), (46, false)] {
                 // Past 180 the other angle is the same one counted the other way round.
@@ -672,7 +670,6 @@ mod tests {
 
     #[test]
     fn without_a_mode_there_is_no_curve_and_its_keys_are_refused() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         assert_eq!(parse("").unwrap(), PointerConfig::DEFAULT);
         assert!(written(&PointerConfig::DEFAULT).is_empty());
         let s = parse("sens=0.5\ncalib_y=2").unwrap();
@@ -747,7 +744,6 @@ mod tests {
 
     #[test]
     fn only_a_small_regular_file_is_read() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let dir = std::env::temp_dir().join(format!("agogica-read-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let at = |name: &str| dir.join(name);
@@ -801,7 +797,6 @@ mod tests {
 
     #[test]
     fn scroll_has_defaults_and_ranges() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let default = ScrollConfig {
             step: 15.0,
             window: 30.0,
@@ -899,7 +894,6 @@ mod tests {
 
     #[test]
     fn a_binding_without_a_meaning_is_refused() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let no_key = "is not the name of a key (such as BTN_SIDE or KEY_HOME)";
         let no_mode = "expected one of scroll, scroll_x, scroll_y, scroll_snap, scroll_snap_x, scroll_snap_y, got";
         let neither = "set exactly one of hold and toggle";

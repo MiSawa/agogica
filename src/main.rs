@@ -286,7 +286,6 @@ mod tests {
 
     #[test]
     fn each_subcommand_takes_its_arguments() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let name = || "mx-ergo".to_string();
         let show = |format, changed| Command::Show {
             name: name(),

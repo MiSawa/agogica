@@ -214,7 +214,6 @@ testers.runNixOSTest {
         assert len(frames) == 3 and frames[0][0] > 0, frames
         # More than twice sens, which the curve gives from 4.3 counts/ms: reports of 85
         # counts that are less than 19 ms apart. No more than sens times the cap.
-        # written without being run, 2026-12-28; remove this line once it has passed
         for fx, fy in frames[1:]:
             assert 0.24 < fx / 60 <= 1.2 and -1.2 <= fy / 60 < -0.24, frames
 
