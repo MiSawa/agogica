@@ -35,26 +35,22 @@ fn is_relative_pointer(dev: &RawDevice) -> bool {
     rel_xy && !dev.supported_events().contains(EventType::ABSOLUTE)
 }
 
-/// Opens a node so that its reads return at once, and for reading only: the grab and the
+/// Opens a node so that its reads return at once and its events carry the monotonic
+/// clock: the times are only used for intervals, which it measures even when the wall
+/// clock is set, and those of two nodes are compared. For reading only: the grab and the
 /// other requests of evdev ask for no write access, and nothing is written to a node.
 fn open(path: &str) -> io::Result<RawDevice> {
     let node = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NONBLOCK)
         .open(path)?;
-    RawDevice::from_fd(node.into())
-}
-
-/// Makes the events of a node carry the monotonic clock: the times are only used for
-/// intervals, which it measures even when the wall clock is set, and those of two nodes
-/// are compared.
-fn set_clock(dev: &RawDevice) -> io::Result<()> {
     let clock: libc::c_int = libc::CLOCK_MONOTONIC;
-    // evdev keeps its own wrapper of this request to itself.
-    if unsafe { libc::ioctl(dev.as_raw_fd(), EVIOCSCLOCKID, &clock as *const libc::c_int) } < 0 {
+    // SAFETY: the kernel reads one int through the pointer and keeps nothing of it. evdev
+    // has this request and does not export it.
+    if unsafe { libc::ioctl(node.as_raw_fd(), EVIOCSCLOCKID, &clock as *const libc::c_int) } < 0 {
         return Err(io::Error::last_os_error());
     }
-    Ok(())
+    RawDevice::from_fd(node.into())
 }
 
 /// The keys and the relative axes of a node.
@@ -177,9 +173,6 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     if !is_relative_pointer(&devs[POINTER]) {
         log!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
-    }
-    for dev in &devs {
-        set_clock(dev).map_err(|e| format!("EVIOCSCLOCKID: {e}"))?;
     }
     // An error of a node: ENODEV is how the unplugging of the device shows.
     let gone = |what: &str, e: io::Error| match e.raw_os_error() {
