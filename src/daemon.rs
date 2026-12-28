@@ -1,6 +1,6 @@
 use crate::accel::{Accelerator, PointerTransform};
 use crate::config::{self, DeviceConfig};
-use crate::keys::{Binding, Bindings, Keys};
+use crate::keys::{Binding, Keys};
 use crate::scroll::{Mode, NOTCH, Scroll, ScrollTransform, WHEELS};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
@@ -10,15 +10,23 @@ use evdev::{
 };
 use std::collections::VecDeque;
 use std::ffi::CString;
-use std::fmt;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const EVIOCSCLOCKID: libc::Ioctl = 0x4004_45a0;
-/// The settings are read again no sooner than this after they were last read: changes
-/// that come faster, as from a program that writes them without end, are read as one.
+/// The settings are read again this long after a change of them was seen, so that the
+/// changes that come in that time are read as one, also those of a program that writes
+/// them without end.
 const RELOAD_INTERVAL: Duration = Duration::from_millis(100);
+
+/// A line for the journal. Not `eprintln!`, which panics when stderr cannot be written:
+/// the device would be gone for a line that nobody reads.
+macro_rules! log {
+    ($($arg:tt)*) => {{
+        let _ = writeln!(io::stderr(), $($arg)*);
+    }};
+}
 
 /// The nodes of a device, in the order they are held in: the one with the motion, which
 /// every device has, and that of its keyboard.
@@ -75,20 +83,11 @@ impl Core {
     /// clones, each without its SYN_REPORT. `key_state` reads which keys the nodes hold
     /// down.
     ///
-    /// The frames count in the order of the times of their SYN_REPORT, which both nodes
-    /// take from one clock, and at one time that of the keyboard first: a key counts
-    /// after the motion that came before it, whichever node was read first, and before
-    /// the motion of its own time, as it does before the motion of its own frame. What
-    /// a read ends in the middle of waits for the rest of its frame.
-    ///
-    /// SYN_DROPPED says that the kernel threw events away. Reading the key state then
-    /// also removes the key events that the kernel still has queued, so the state is
-    /// newer than every key event read before it and older than every one read after:
-    /// the rest of this read is thrown away, as are the keys of the other node's read
-    /// and of its frame in progress, the keys that changed unseen go through the bindings
-    /// as the others do, and the key events that follow count again at once. The other
-    /// events wait for the next SYN_REPORT when the read ended inside a frame, which then
-    /// has lost its beginning.
+    /// The events count in the order of their times, which both nodes take from one
+    /// clock and which is one for the events of a frame, and at one time those of the
+    /// keyboard first: a key counts after the motion that came before it, whichever node
+    /// was read first, and before the motion of its own time, as it does before the
+    /// motion of its own frame.
     fn feed(
         &mut self,
         live: &Live,
@@ -96,49 +95,95 @@ impl Core {
         key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
     ) -> io::Result<Vec<Vec<InputEvent>>> {
         let mut out: Vec<Vec<InputEvent>> = Vec::new();
+        let mut reads = reads.map(VecDeque::from);
+        // `min_by_key` gives the first of two that are equal.
+        let oldest = |reads: &[VecDeque<InputEvent>; 2]| {
+            let nodes = [KEYBOARD, POINTER].into_iter();
+            let waiting = nodes.filter(|&node| !reads[node].is_empty());
+            waiting.min_by_key(|&node| reads[node].front().map(time_us))
+        };
+        while let Some(node) = oldest(&reads) {
+            self.take(node, live, &mut reads, &key_state, &mut out)?;
+        }
+        out.retain(|frame| !frame.is_empty());
+        Ok(out)
+    }
+
+    /// Takes the first event that is left of the read of a node.
+    ///
+    /// SYN_DROPPED says that the kernel threw events away. Reading the key state then
+    /// also removes the key events that the kernel still has queued, so the state is
+    /// newer than every key event read before it and older than every one read after.
+    /// The rest of this read is thrown away. The whole frames that are read of the other
+    /// node count first, as they are older than the state, and the keys that are left
+    /// of its read and of its frame in progress are thrown away. The keys that changed
+    /// unseen then go through the bindings as the others do, and the key events that
+    /// follow count again at once. The other events wait for the next SYN_REPORT when
+    /// the read ended inside a frame, which then has lost its beginning.
+    fn take(
+        &mut self,
+        node: usize,
+        live: &Live,
+        reads: &mut [VecDeque<InputEvent>; 2],
+        key_state: &impl Fn() -> io::Result<AttributeSet<KeyCode>>,
+        out: &mut Vec<Vec<InputEvent>>,
+    ) -> io::Result<()> {
         let is_key = |ev: &InputEvent| ev.event_type() == EventType::KEY;
         let is_sync = |ev: &InputEvent| ev.event_type() == EventType::SYNCHRONIZATION;
         let is_report =
             |ev: &InputEvent| is_sync(ev) && ev.code() == SynchronizationCode::SYN_REPORT.0;
-        let mut reads = reads.map(VecDeque::from);
-        while reads.iter().any(|read| !read.is_empty()) {
-            // A read without an end of a frame comes last: what is left of it only waits.
-            let end = |node: usize| {
-                let sync = reads[node].iter().find(|&ev| is_sync(ev));
-                sync.map_or(u64::MAX, time_us)
-            };
-            let pointer_first = reads[KEYBOARD].is_empty() || end(POINTER) < end(KEYBOARD);
-            let node = if pointer_first { POINTER } else { KEYBOARD };
-            // Up to the end of one frame.
-            while let Some(ev) = reads[node].pop_front() {
-                if !is_sync(&ev) {
-                    // Of the keyboard's events, only the keys have a clone to go to.
-                    if is_key(&ev) || (node == POINTER && !self.partial[node].cut) {
-                        self.partial[node].events.push(ev);
-                    }
-                    continue;
-                }
-                if ev.code() == SynchronizationCode::SYN_DROPPED.0 {
-                    for partial in &mut self.partial {
-                        partial.events.retain(|waiting| !is_key(waiting));
-                    }
-                    reads[1 - node].retain(|read| !is_key(read));
-                    self.partial[node].events.clear();
-                    self.acc.reset_timing();
-                    let last = reads[node].drain(..).last();
-                    self.partial[node].cut = !last.is_some_and(|last| is_report(&last));
-                    let mut keys = Vec::new();
-                    self.keys.sync(&key_state()?, time_us(&ev), &mut keys);
-                    out.push(keys);
-                } else if is_report(&ev) {
-                    out.extend(self.end_frame(node, live, time_us(&ev)));
-                    self.partial[node].cut = false;
-                }
-                break;
+        let Some(ev) = reads[node].pop_front() else {
+            return Ok(());
+        };
+        if !is_sync(&ev) {
+            // Of the keyboard's events, only the keys have a clone to go to.
+            if is_key(&ev) || (node == POINTER && !self.partial[node].cut) {
+                self.partial[node].events.push(ev);
             }
+        } else if is_report(&ev) {
+            out.extend(self.end_frame(node, live, time_us(&ev)));
+            self.partial[node].cut = false;
+        } else if ev.code() == SynchronizationCode::SYN_DROPPED.0 {
+            self.partial[node].cut = !reads[node].back().is_some_and(is_report);
+            reads[node].clear();
+            let other = 1 - node;
+            let whole = reads[other].iter().rposition(is_sync).map_or(0, |last| last + 1);
+            for _ in 0..whole {
+                self.take(other, live, reads, key_state, out)?;
+            }
+            reads[other].retain(|read| !is_key(read));
+            for partial in &mut self.partial {
+                partial.events.retain(|waiting| !is_key(waiting));
+            }
+            self.partial[node].events.clear();
+            self.acc.reset_timing();
+            let mut keys = Vec::new();
+            self.keys.sync(&key_state()?, time_us(&ev), &mut keys);
+            out.push(keys);
         }
-        out.retain(|frame| !frame.is_empty());
-        Ok(out)
+        Ok(())
+    }
+
+    /// Starts afresh what was worked out under the settings that a reload replaced: what
+    /// is left of the motion, the time of the last frame, and all that scrolling keeps,
+    /// as when the daemon has just started. The keys stay, as the bindings are those of
+    /// the start and `Keys` follows which keys of the device are down, and with them the
+    /// mode in force.
+    fn reload(&mut self) {
+        self.acc = Accelerator::default();
+        self.scroll = Scroll::default();
+    }
+
+    /// What was found to be no number and started afresh since this was last asked, if
+    /// anything was. No valid settings or motion lead there, so it is a bug to be told.
+    fn take_healed(&mut self) -> Option<&'static str> {
+        let pointer = std::mem::take(&mut self.acc.healed);
+        let scroll = std::mem::take(&mut self.scroll.healed);
+        match (pointer, scroll) {
+            (true, _) => Some("what rounding left of the pointer's motion"),
+            (false, true) => Some("what scrolling keeps of the motion"),
+            (false, false) => None,
+        }
     }
 
     /// The frame of a node as the clones get it, and after it a frame that releases the
@@ -195,12 +240,6 @@ impl Core {
         self.keys.release_taps(&mut after);
         [out, after]
     }
-}
-
-/// A line for the journal. Not `eprintln!`, which panics when stderr cannot be written:
-/// the device would be gone for a line that nobody reads.
-fn log(line: fmt::Arguments) {
-    let _ = writeln!(io::stderr(), "{line}");
 }
 
 fn errno() -> io::Error {
@@ -311,22 +350,6 @@ fn grab_if_idle(devs: &mut [RawDevice]) -> io::Result<bool> {
     Ok(true)
 }
 
-/// A line for each bound key that no grabbed node has, as nothing can press it. `keyboard`
-/// is whether the node of the device's keyboard is grabbed, where such a key may be.
-fn dead_bindings(
-    bindings: &Bindings,
-    grabbed: &AttributeSetRef<KeyCode>,
-    keyboard: bool,
-) -> Vec<String> {
-    let mut why = String::from("no grabbed node has the key");
-    if !keyboard {
-        why += "; a key of the keyboard node needs grabKeyboard (the NixOS option) or --keyboard";
-    }
-    let dead = bindings.keys().filter(|key| !grabbed.contains(**key));
-    dead.map(|key| format!("the binding of {key:?} can never fire: {why}"))
-        .collect()
-}
-
 fn pollin(fd: RawFd) -> libc::pollfd {
     libc::pollfd {
         fd,
@@ -365,11 +388,11 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     }
     let inotify = unsafe { OwnedFd::from_raw_fd(inotify) };
     if !watch(&inotify) {
-        log(format_args!("cannot watch {} yet: {}", config::RUN_DIR, errno()));
+        log!("cannot watch {} yet: {}", config::RUN_DIR, errno());
     }
     let mut current = config::resolve(name)?;
     if let Some(why) = &current.ignored {
-        log(format_args!("temporary changes ignored: {why}"));
+        log!("temporary changes ignored: {why}");
     }
     let mut live = Live::from(&current.settings);
     // As they are at the start, also after a reload: the clone's keys are made for them.
@@ -384,7 +407,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         devs.push(RawDevice::open(path).map_err(|e| format!("{path}: {e}"))?);
     }
     if !is_relative_pointer(&devs[POINTER]) {
-        log(format_args!("{path} is not a relative pointer, leaving it alone"));
+        log!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
     }
     for dev in &devs {
@@ -396,7 +419,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     // An error of a node: ENODEV is how the unplugging of the device shows.
     let gone = |what: &str, e: io::Error| match e.raw_os_error() {
         Some(libc::ENODEV) => {
-            log(format_args!("device is gone, exiting"));
+            log!("device is gone, exiting");
             Ok(())
         }
         _ => Err(format!("{what}: {e}")),
@@ -416,9 +439,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             }
         }
         if !waiting {
-            log(format_args!(
-                "a key is held down; waiting for its release before grabbing the device"
-            ));
+            log!("a key is held down; waiting for its release before grabbing the device");
         }
         waiting = true;
         unsafe { libc::poll(fds.as_mut_ptr(), devs.len() as libc::nfds_t, -1) };
@@ -430,10 +451,17 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             }
         }
     }
-    let nodes = devs.iter().filter_map(RawDevice::supported_keys);
-    let grabbed: AttributeSet<KeyCode> = nodes.flatten().collect();
-    for line in dead_bindings(&bindings, &grabbed, keyboard.is_some()) {
-        log(format_args!("{line}"));
+    let grabbed = |key: KeyCode| {
+        let has = |dev: &RawDevice| dev.supported_keys().is_some_and(|keys| keys.contains(key));
+        devs.iter().any(has)
+    };
+    let dead = bindings.keys().filter(|key| !grabbed(**key));
+    let dead: Vec<String> = dead.map(|key| format!("{key:?}")).collect();
+    if !dead.is_empty() {
+        log!(
+            "no grabbed node has {}, so what is bound to it can never fire; a key on the device's keyboard node needs that node grabbed too (--keyboard; grabKeyboard in NixOS)",
+            dead.join(", ")
+        );
     }
     let own = devs[POINTER].supported_keys().into_iter().flatten();
     let mut pointer_keys: AttributeSet<KeyCode> = own.collect();
@@ -450,7 +478,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     if let (Some(dev), Some(path)) = (devs.get(KEYBOARD), keyboard) {
         let clone = keyboard_clone_of(dev, &format!("agogica {name} keyboard"));
         clones.push(clone.map_err(|e| format!("uinput: {e}"))?);
-        log(format_args!("grabbed {path}, serving as \"agogica {name} keyboard\""));
+        log!("grabbed {path}, serving as \"agogica {name} keyboard\"");
     }
     let has = |axis| {
         let axes = devs[POINTER].supported_relative_axes();
@@ -458,28 +486,25 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     };
     let lacking = WHEELS.iter().filter(|(_, high)| wheels && !has(*high));
     let add_hi_res = lacking.map(|(low, high)| (low.0, high.0)).collect();
-    log(format_args!(
+    log!(
         "grabbed {path}, serving as \"agogica {name}\" with the {}",
         current.state()
-    ));
+    );
 
     let mut core = Core {
         keys: Keys::new(bindings),
         add_hi_res,
         ..Core::default()
     };
-    // A change of the settings waits for its reload until this long after the last one.
-    let mut last_reload: Option<Instant> = None;
-    let mut reload_waits = false;
+    // When the settings are read again, once a change of them was seen.
+    let mut reload_at: Option<Instant> = None;
+    // Said once: a fault that every frame meets would fill the journal.
+    let mut healed = false;
     loop {
-        let wait = |last: Option<Instant>| {
-            last.map_or(Duration::ZERO, |at| RELOAD_INTERVAL.saturating_sub(at.elapsed()))
-        };
-        // Rounded up, so that the wait is over when the poll returns for it.
-        let timeout = match reload_waits {
-            true => wait(last_reload).as_millis() as libc::c_int + 1,
-            false => -1,
-        };
+        // Rounded up, so that the time has come when the poll returns for it.
+        let timeout = reload_at.map_or(-1, |at| {
+            at.saturating_duration_since(Instant::now()).as_millis() as libc::c_int + 1
+        });
         if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } < 0 {
             let e = errno();
             if e.kind() == io::ErrorKind::Interrupted {
@@ -490,41 +515,40 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         if fds[devs.len()].revents != 0 {
             drain(&inotify);
             watch(&inotify);
-            reload_waits = true;
+            reload_at.get_or_insert(Instant::now() + RELOAD_INTERVAL);
         }
-        if reload_waits && wait(last_reload).is_zero() {
-            reload_waits = false;
-            last_reload = Some(Instant::now());
+        if reload_at.is_some_and(|at| at <= Instant::now()) {
+            reload_at = None;
             match config::resolve(name) {
                 Ok(next) => {
                     if next.ignored != current.ignored
                         && let Some(why) = &next.ignored
                     {
-                        log(format_args!("temporary changes ignored: {why}"));
+                        log!("temporary changes ignored: {why}");
                     }
                     if (&next.settings, next.state()) != (&current.settings, current.state()) {
-                        log(format_args!("settings reloaded: {}", next.state()));
+                        log!("settings reloaded: {}", next.state());
                     }
-                    // What is left of the motion is in the units of the settings it came under.
-                    if next.settings.scroll != current.settings.scroll {
-                        core.scroll.reset();
-                    }
+                    core.reload();
                     live = Live::from(&next.settings);
                     current = next;
                 }
-                Err(e) => log(format_args!("keeping the current settings: {e}")),
+                Err(e) => log!("keeping the current settings: {e}"),
             }
         }
-        // Both nodes are read before a frame of either counts, as the frames count in the
-        // order of their times.
+        // Both nodes are read before an event of either counts, as the events count in the
+        // order of their times, and each until it has no more: a read gives 32 events at
+        // most, and what it left behind may be older than what the other node gave.
         let mut reads: [Vec<InputEvent>; 2] = Default::default();
         for (node, dev) in devs.iter_mut().enumerate() {
             let revents = fds[node].revents;
             if revents & libc::POLLIN != 0 {
-                match dev.fetch_events() {
-                    Ok(events) => reads[node] = events.collect(),
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
-                    Err(e) => return gone("read", e),
+                loop {
+                    match dev.fetch_events() {
+                        Ok(events) => reads[node].extend(events),
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                        Err(e) => return gone("read", e),
+                    }
                 }
             } else if revents != 0 {
                 return gone("poll", io::Error::from_raw_os_error(libc::ENODEV));
@@ -534,6 +558,14 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             Ok(frames) => frames,
             Err(e) => return gone("key state", e),
         };
+        if let Some(what) = core.take_healed()
+            && !healed
+        {
+            healed = true;
+            log!(
+                "{what} was not a number and starts afresh: this is a bug in agogica, please report it (said once)"
+            );
+        }
         for frame in frames {
             // A clone gets its SYN_REPORT only with something before it.
             for (clone, events) in clones.iter_mut().zip(route(frame, &pointer_keys)) {
@@ -551,6 +583,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
 mod tests {
     use super::*;
     use crate::curve::PointerConfig;
+    use crate::keys::Bindings;
     use evdev::MiscCode;
 
     const SYN: (EventType, u16) = (
@@ -947,20 +980,39 @@ mod tests {
 
     // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
-    fn a_bound_key_that_no_grabbed_node_has_is_named_once() {
-        let bindings = Bindings::from([
-            (KeyCode::BTN_RIGHT, Binding::Key(KeyCode::KEY_HOME)),
-            (KeyCode::KEY_F1, Binding::Toggle(Mode::Scroll)),
-            (KeyCode::KEY_A, Binding::Key(KeyCode::KEY_F1)),
-        ]);
-        let grabbed = [KeyCode::BTN_RIGHT, KeyCode::KEY_A];
-        let grabbed: AttributeSet<KeyCode> = grabbed.iter().collect();
-        let dead = "the binding of KEY_F1 can never fire: no grabbed node has the key";
-        assert_eq!(dead_bindings(&bindings, &grabbed, true), [dead]);
-        let hint = "a key of the keyboard node needs grabKeyboard (the NixOS option) or --keyboard";
-        assert_eq!(dead_bindings(&bindings, &grabbed, false), [format!("{dead}; {hint}")]);
-        let all: AttributeSet<KeyCode> = bindings.keys().collect();
-        assert!(dead_bindings(&bindings, &all, false).is_empty());
+    fn after_a_drop_the_frames_already_read_of_the_other_node_count() {
+        let mut core = Core::default();
+        // The state that the drop reads is newer than the press and the release.
+        let keys = [(50, (A, 1)), (50, (SYN, 0)), (55, (A, 0)), (55, (SYN, 0))];
+        let keys = keys.map(|(t_ms, ev)| at(t_ms, ev)).to_vec();
+        let reads = [vec![at(30, (DROPPED, 0))], keys];
+        assert_eq!(feed_round(&mut core, reads, &[]), [[(A, 1)], [(A, 0)]]);
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn a_reload_starts_the_motion_afresh_and_leaves_the_held_mode() {
+        let hold = Binding::Hold {
+            mode: Mode::ScrollSnapY,
+            tap: None,
+            tap_ms: Binding::TAP_MS,
+        };
+        let mut core = Core {
+            keys: Keys::new(Bindings::from([(KeyCode::BTN_MIDDLE, hold)])),
+            ..Core::default()
+        };
+        // Sideways, which releases the axis, and then 8 units into a notch downwards.
+        let read = [(MIDDLE, 1), (X, 40), (SYN, 0), (Y, 1), (SYN, 0)];
+        assert_eq!(feed(&mut core, &read, &[]).len(), 2);
+        core.reload();
+        // As when the mode is entered: the motion sideways is held back, and a notch
+        // downwards is 120 units from here.
+        assert!(feed(&mut core, &[(X, 7), (SYN, 0)], &[]).is_empty());
+        assert_eq!(
+            feed(&mut core, &[(Y, 14), (SYN, 0)], &[]),
+            [[(WHEEL_HI, -112)]]
+        );
+        assert_eq!(core.take_healed(), None);
     }
 
     #[test]

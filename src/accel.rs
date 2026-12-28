@@ -47,6 +47,9 @@ impl PointerTransform {
 pub struct Accelerator {
     last_us: Option<u64>,
     carry: (f64, f64),
+    /// Set when what rounding cut off was no number and was dropped, until the caller
+    /// takes it to tell of the bug.
+    pub healed: bool,
 }
 
 impl Accelerator {
@@ -67,9 +70,12 @@ impl Accelerator {
         let (x, y) = t.motion(dt_us as f64 / 1000.0, dx as f64, dy as f64);
         let exact = (x + self.carry.0, y + self.carry.1);
         let out = (exact.0.round(), exact.1.round());
-        // A remainder that is no number would make every frame after it none.
-        let kept = |rest: f64| if rest.is_finite() { rest } else { 0.0 };
-        self.carry = (kept(exact.0 - out.0), kept(exact.1 - out.1));
+        // A remainder that is no number would make every frame after it none. No valid
+        // settings or motion lead there: it is a bug, which `healed` tells.
+        let rest = (exact.0 - out.0, exact.1 - out.1);
+        let finite = rest.0.is_finite() && rest.1.is_finite();
+        self.carry = if finite { rest } else { (0.0, 0.0) };
+        self.healed |= !finite;
         (out.0 as i32, out.1 as i32)
     }
 }
@@ -122,9 +128,12 @@ mod tests {
                 ..Accelerator::default()
             };
             a.frame(&t, 1_000_000, 1, 1);
-            assert_eq!(a.carry, (0.0, 0.0), "{bad}");
+            assert_eq!((a.carry, a.healed), ((0.0, 0.0), true), "{bad}");
             assert_eq!(a.frame(&t, 1_010_000, 3, -4), (3, -4), "{bad}");
         }
+        let mut a = Accelerator::default();
+        a.frame(&t, 1_000_000, i32::MAX, i32::MIN);
+        assert!(!a.healed);
     }
 
     #[test]

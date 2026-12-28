@@ -150,8 +150,9 @@ enum Sent {
     Free,
 }
 
-/// What a snap mode knows of the direction of the motion since it started. It counts in
-/// quanta and not in counts, so that it means the same after `window` was changed.
+/// What a snap mode knows of the direction of the motion since it started, in quanta. A
+/// reload of the settings starts it again with the rest of `Scroll`: a quantum may then
+/// be another length.
 #[derive(Debug)]
 struct Snap {
     sent: Sent,
@@ -168,10 +169,13 @@ impl Snap {
     /// On `home` when the mode has one, as after a long way along it, so that the first
     /// motion alone cannot release it.
     fn start(home: Option<usize>) -> Snap {
-        let window = QUANTA_IN_WINDOW;
+        let mut sums = [0.0; 2];
+        if let Some(home) = home {
+            sums[home] = QUANTA_IN_WINDOW;
+        }
         Snap {
             sent: home.map_or(Sent::Undecided, Sent::Only),
-            sums: [0, 1].map(|i: usize| if home == Some(i) { window } else { 0.0 }),
+            sums,
             part: [0.0; 2],
             travel: 0,
         }
@@ -198,7 +202,7 @@ impl Snap {
         self.sums = [0, 1].map(|i: usize| self.sums[i] * fade + moved[i]);
         // A path that is longer than the count holds is as long as it holds.
         self.travel = self.travel.saturating_add(travel as u64);
-        // Level sums tell no direction, as before the first step of either: then the
+        // Level sums tell no direction, as before the first quantum of either: then the
         // axis with more to send leads, so that a start along an axis scrolls at once.
         let level = self.sums[0] == self.sums[1];
         let by = if level { waiting } else { self.sums };
@@ -236,12 +240,18 @@ pub struct Scroll {
     in_notch: [i64; 2],
     /// None until the first frame of a snap mode, which starts it as the mode says.
     snap: Option<Snap>,
+    /// Set when what is kept here was no number and started again, until the caller takes
+    /// it to tell of the bug.
+    pub healed: bool,
 }
 
 impl Scroll {
     /// As when a mode is entered: nothing is left of the motion before.
     pub fn reset(&mut self) {
-        *self = Scroll::default();
+        *self = Scroll {
+            healed: self.healed,
+            ..Scroll::default()
+        };
     }
 
     /// Adds the wheel events that the calibrated motion `(ux, uy)` at `t_us` makes in `mode`.
@@ -296,12 +306,12 @@ impl Scroll {
                 }
             }
         }
-        // What is no number would stay none in every frame after it.
-        let snap = self.snap.as_ref().map(|snap| [snap.sums, snap.part]);
-        let [sums, part] = snap.unwrap_or_default();
-        let state = [self.rest, sums, part];
-        if !state.as_flattened().iter().all(|x| x.is_finite()) {
+        // What is no number would stay none in every frame after it. No valid settings or
+        // motion lead there: it is a bug, which `healed` tells.
+        let snap = self.snap.iter().flat_map(|snap| [snap.sums, snap.part]);
+        if !snap.chain([self.rest]).flatten().all(f64::is_finite) {
             self.reset();
+            self.healed = true;
         }
     }
 }
@@ -495,6 +505,7 @@ mod tests {
                 ..Scroll::default()
             };
             frame(&mut s, 16.0, Mode::Scroll, 0, (1.0, 1.0));
+            assert!(s.healed, "{bad}");
             assert_eq!(
                 frame(&mut s, 16.0, Mode::Scroll, 10, (1.0, -1.0)),
                 [(X_HI, 7), (Y_HI, 7)],
@@ -504,6 +515,7 @@ mod tests {
             run.until(Sent::Free, (1.0, 0.0));
             run.s.snap.as_mut().unwrap().sums = [bad; 2];
             run.feed((1.0, 0.0));
+            assert!(run.s.healed, "{bad}");
             // As when the mode is entered: on its axis.
             assert_eq!(run.feed((1.0, 1.0)), [0, -8], "{bad}");
             assert_eq!(run.sent(), Sent::Only(1), "{bad}");
@@ -511,7 +523,7 @@ mod tests {
     }
 
     /// A snap mode that gets a frame every 10 ms. Its window is 16 counts, so that the
-    /// direction counts the motion in steps of one count. A count is 8 units.
+    /// direction counts the motion in quanta of one count. A count is 8 units.
     struct Run {
         s: Scroll,
         c: ScrollConfig,
@@ -681,7 +693,7 @@ mod tests {
 
     #[test]
     fn a_snap_mode_without_an_axis_scrolls_from_the_first_count_as_the_mode_of_the_axis() {
-        // At the default window, where the first counts make no step for the direction.
+        // At the default window, where the first counts make no quantum for the direction.
         let c = ScrollConfig::DEFAULT;
         for (plain, u, first) in [
             (Mode::ScrollX, (1.0, 0.0), (X_HI, 8)),
@@ -701,7 +713,7 @@ mod tests {
     fn a_jitter_of_one_count_that_cancels_itself_does_not_release_at_the_default_window() {
         for down in [0.0, 2.0] {
             let mut run = Run::new(Mode::ScrollSnapY);
-            // At the default window, whose step is more than a count.
+            // At the default window, whose quantum is more than a count.
             run.c = ScrollConfig::DEFAULT;
             for _ in 0..5000 {
                 let (right, left) = (run.feed((1.0, down)), run.feed((-1.0, down)));

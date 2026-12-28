@@ -559,7 +559,7 @@ testers.runNixOSTest {
         machine.succeed(f"{base}/specialisation/plain/bin/switch-to-configuration test")
         plain = served(since, "with-keys", keyed["phys"])
         # Its keys are bound to keys of the keyboard, which is not grabbed now.
-        logged(since, plain, "the binding of KEY_F1 can never fire: no grabbed node has the key; a key of the keyboard node needs grabKeyboard")
+        logged(since, plain, "no grabbed node has KEY_F1, KEY_F2, so what is bound to it can never fire")
         machine.wait_until_fails(f"systemctl is-active {combo}", timeout=SOON)
         assert moved("move 100 0", **keyed) == [[12, 0]]
         since = cursor()
