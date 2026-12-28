@@ -91,7 +91,7 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
                     false => format!("  {part} = {{\n{lines}  }};\n"),
                 }
             };
-            let parts = ["pointer", "scroll", "keys"].map(part).concat();
+            let parts = config::TABLES.map(part).concat();
             format!("{option} = {{\n{parts}}};\n")
         }
     }

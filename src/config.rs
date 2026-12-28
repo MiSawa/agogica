@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use toml::{Table, Value};
 
 pub const BASE_DIR: &str = "/etc/agogica";
+/// The tables of a settings file, in the order they are shown.
+pub const TABLES: [&str; 3] = ["pointer", "scroll", "keys"];
 pub const MAX_FILE_LEN: u64 = 1 << 16;
 const MAX_ANGLE: f64 = 180.0;
 /// Past this the two axes come close to one line, and at 90 they are one.
@@ -408,8 +410,7 @@ impl DeviceConfig {
     };
 
     pub fn from_table(t: &Table) -> Result<DeviceConfig, String> {
-        let tables = ["pointer", "scroll", "keys"];
-        if let Some(k) = t.keys().find(|k| !tables.contains(&k.as_str())) {
+        if let Some(k) = t.keys().find(|k| !TABLES.contains(&k.as_str())) {
             return Err(format!("{k:?}: unknown table (pointer, scroll or keys)"));
         }
         let part = |name: &str| match t.get(name) {
