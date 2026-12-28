@@ -46,14 +46,6 @@ impl From<String> for Stop {
     }
 }
 
-/// An error of a node: ENODEV is how the unplugging of the device shows.
-fn stop(what: &str, e: io::Error) -> Stop {
-    match e.raw_os_error() {
-        Some(libc::ENODEV) => Stop::Gone,
-        _ => Stop::Failed(format!("{what}: {e}")),
-    }
-}
-
 /// Opens a node so that its reads return at once and its events carry the monotonic
 /// clock: the times are only used for intervals, which it measures even when the wall
 /// clock is set, and those of two nodes are compared. For reading only: the grab and the
@@ -96,6 +88,15 @@ impl<'a> Node<'a> {
         Ok(Node { path, dev, caps })
     }
 
+    /// An error of the node, named with what failed on it: ENODEV is how the unplugging
+    /// of the device shows.
+    fn stop(&self, what: &str, e: io::Error) -> Stop {
+        match e.raw_os_error() {
+            Some(libc::ENODEV) => Stop::Gone,
+            _ => Stop::Failed(format!("{what} {}: {e}", self.path)),
+        }
+    }
+
     /// What the node has to read, which is none when it has nothing, and no more than
     /// `MAX_ROUND_EVENTS`.
     fn read(&mut self) -> Result<Vec<InputEvent>, Stop> {
@@ -105,7 +106,7 @@ impl<'a> Node<'a> {
             match self.dev.fetch_events().map(|read| events.extend(read)) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(stop("read", e)),
+                Err(e) => return Err(self.stop("read", e)),
             }
         }
         Ok(events)
@@ -129,10 +130,11 @@ impl<'a> Device<'a> {
     }
 
     /// The keys that the nodes hold down.
-    fn key_state(&self) -> io::Result<AttributeSet<KeyCode>> {
+    fn key_state(&self) -> Result<AttributeSet<KeyCode>, Stop> {
         let mut held = AttributeSet::new();
         for node in self.nodes() {
-            for key in node.dev.get_key_state()?.iter() {
+            let keys = node.dev.get_key_state();
+            for key in keys.map_err(|e| node.stop("key state of", e))?.iter() {
                 held.insert(key);
             }
         }
@@ -140,9 +142,7 @@ impl<'a> Device<'a> {
     }
 
     fn idle(&self) -> Result<bool, Stop> {
-        let held = self.key_state().map_err(|e| stop("key state", e))?;
-        let idle = held.iter().next().is_none();
-        Ok(idle)
+        Ok(self.key_state()?.iter().next().is_none())
     }
 
     /// Grabs the nodes unless one of their keys is down: whoever read the press from the
@@ -153,12 +153,11 @@ impl<'a> Device<'a> {
             return Ok(false);
         }
         for node in self.nodes_mut() {
-            let grabbed = node.dev.grab();
-            grabbed.map_err(|e| stop(&format!("grab {}", node.path), e))?;
+            node.dev.grab().map_err(|e| node.stop("grab", e))?;
         }
         if !self.idle()? {
             for node in self.nodes_mut() {
-                node.dev.ungrab().map_err(|e| stop("ungrab", e))?;
+                node.dev.ungrab().map_err(|e| node.stop("ungrab", e))?;
             }
             return Ok(false);
         }
@@ -222,7 +221,7 @@ fn clone_of(dev: &RawDevice, name: &str, has: &Caps) -> io::Result<VirtualDevice
 
 /// The clone of the keyboard has the keys of its node and nothing else: a lock key lights
 /// no LED.
-fn keyboard_clone_of(node: &Node, name: &str) -> io::Result<VirtualDevice> {
+fn keyboard_clone_of(node: &Node<'_>, name: &str) -> io::Result<VirtualDevice> {
     VirtualDevice::builder()?
         .name(name)
         .input_id(node.dev.input_id())
@@ -360,9 +359,7 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
             reload(name, &mut current, &mut core);
         }
         let reads = device.read()?;
-        let frames = core
-            .feed(reads, || device.key_state())
-            .map_err(|e| stop("key state", e))?;
+        let frames = core.feed(reads, || device.key_state())?;
         if let Some(what) = core.take_healed()
             && !healed
         {

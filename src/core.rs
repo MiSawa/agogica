@@ -9,7 +9,6 @@ use evdev::{
     AttributeSet, AttributeSetRef, EventSummary, EventType, InputEvent, KeyCode, RelativeAxisCode,
     SynchronizationCode,
 };
-use std::io;
 use std::time::UNIX_EPOCH;
 
 /// The nodes of a device, in the order that `feed` takes what was read of them: the one
@@ -116,11 +115,11 @@ impl Core {
     /// removes the key events that the kernel still has queued. The keys that changed
     /// unseen go through the bindings as the others do. The frames that wait are thrown
     /// away, of both nodes: a key event in one is older than the state.
-    pub fn feed(
+    pub fn feed<E>(
         &mut self,
         reads: [Vec<InputEvent>; 2],
-        key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
-    ) -> io::Result<Vec<Vec<InputEvent>>> {
+        key_state: impl Fn() -> Result<AttributeSet<KeyCode>, E>,
+    ) -> Result<Vec<Vec<InputEvent>>, E> {
         let mut dropped: Option<u64> = None;
         let mut frames = Vec::new();
         let [pointer, keyboard] = reads;
@@ -271,6 +270,7 @@ mod tests {
     use super::*;
     use crate::pointer::PointerConfig;
     use evdev::MiscCode;
+    use std::io;
 
     const SYN: (EventType, u16) = (
         EventType::SYNCHRONIZATION,
@@ -351,7 +351,9 @@ mod tests {
         reads: [Vec<InputEvent>; 2],
         held: &[KeyCode],
     ) -> Vec<Vec<Event>> {
-        let frames = core.feed(reads, || Ok(held.iter().collect())).unwrap();
+        let frames = core
+            .feed(reads, || Ok::<_, io::Error>(held.iter().collect()))
+            .unwrap();
         let timeless = |ev: &InputEvent| {
             assert_eq!(
                 *ev,
@@ -844,7 +846,7 @@ mod tests {
         let mut core = Core::new(&settings, &caps(&[], &[]), &caps(&[], &[]));
         let mut frame = |t_ms, ev| {
             let reads = [vec![at(t_ms, ev), at(t_ms, (SYN, 0))], vec![]];
-            let held = || Ok(AttributeSet::new());
+            let held = || Ok::<_, io::Error>(AttributeSet::new());
             let frames = core.feed(reads, held).unwrap();
             frames.concat().iter().map(plain).collect::<Vec<Event>>()
         };
