@@ -893,19 +893,19 @@ mod tests {
             phys,
             uniq: "",
         };
-        let mouse = usb(0x5678, "usb-0000:c0:00.0-1.2/input0");
+        let mouse = usb(0x5678, "usb-0000:00:14.0-1.2/input0");
         assert!(same_device(
             &mouse,
-            &usb(0x5678, "usb-0000:c0:00.0-1.2/input1")
+            &usb(0x5678, "usb-0000:00:14.0-1.2/input1")
         ));
         // The same model at another port, and another model at this one.
         assert!(!same_device(
             &mouse,
-            &usb(0x5678, "usb-0000:c0:00.0-1.3/input1")
+            &usb(0x5678, "usb-0000:00:14.0-1.3/input1")
         ));
         assert!(!same_device(
             &mouse,
-            &usb(0x5679, "usb-0000:c0:00.0-1.2/input1")
+            &usb(0x5679, "usb-0000:00:14.0-1.2/input1")
         ));
         // The clones have the ids of their devices, and no phys.
         assert!(!same_device(&mouse, &usb(0x5678, "")));

@@ -499,6 +499,11 @@ testers.runNixOSTest {
         assert machine.succeed("cat /tmp/keys-clone") == f"ready\n{KEY_A} 1\n{KEY_A} 0\n"
         # A second reader of the grabbed keyboard sees nothing.
         assert machine.succeed("cat /tmp/keys-node") == "ready\n"
+        # agogica-attach sends a change to every node, which must not restart an instance
+        # that already has its keyboard.
+        pid = main_pid()
+        machine.succeed("udevadm trigger --action=change --subsystem-match=input", "udevadm settle")
+        assert main_pid() == pid
 
     with subtest("destroying the mouse stops the instance and removes the clone"):
         send("destroy")
