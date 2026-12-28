@@ -541,7 +541,10 @@ mod tests {
         let files = fs::read_dir(&dir).unwrap().count();
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(written, Ok(()));
-        assert_eq!(read_back.unwrap(), "[pointer]\nsens = 0.5".parse::<Table>().unwrap());
+        assert_eq!(
+            read_back.unwrap(),
+            "[pointer]\nsens = 0.5".parse::<Table>().unwrap()
+        );
         assert!(large.unwrap_err().contains("larger than"));
         // The override as it was written, the victim as it was, and nothing else.
         assert_eq!(after.0.unwrap(), "[pointer]\nsens = 0.5\n");
