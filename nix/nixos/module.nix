@@ -268,13 +268,14 @@ let
     '';
   instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { inherit (cfg) default; };
 
-  # An instance serves the nodes that udev links under its name and its key, and may
-  # open no other: systemd looks the links up when the instance starts. It is bound to
-  # the pointer's link, and a start waits for that. A start without the keyboard's link
-  # fails at once, and the keyboard's node starts the instance when it comes: bound to
-  # that link as well, a start would wait for it, also for one that never comes, as
-  # when a switch that set grabKeyboard starts the instance of a node again. The
-  # instance stops when either link goes.
+  # An instance serves the nodes that udev links under its name and its key. Of the
+  # devices, it may open only these, /dev/uinput and what `DevicePolicy=closed` leaves
+  # open to all, such as /dev/null and /dev/urandom: systemd looks the links up when the
+  # instance starts. It is bound to the pointer's link, and a start waits for that. A
+  # start without the keyboard's link fails at once, and the keyboard's node starts the
+  # instance when it comes: bound to that link as well, a start would wait for it, also
+  # for one that never comes, as when a switch that set grabKeyboard starts the instance
+  # of a node again. The instance stops when either link goes.
   service =
     name: dev:
     let
@@ -308,6 +309,11 @@ let
         RestartSec = 1;
         RestartSteps = 4;
         RestartMaxDelaySec = 10;
+        # An instance that does not stop when its device is unplugged is killed before the
+        # number of its node is likely to be that of another device.
+        TimeoutStopSec = 2;
+        # Its memory holds what was typed on the keyboard.
+        LimitCORE = 0;
         # The nodes are root:input and /dev/uinput is root:uinput, opened through the
         # supplementary groups. PrivateDevices would hide both /dev/input and /dev/uinput
         # (systemd.exec(5)).
@@ -317,11 +323,13 @@ let
           "uinput"
         ];
         DevicePolicy = "closed";
+        # The nodes are only read: the grab and the other requests of evdev ask for no
+        # write access, and a node that cannot be opened for writing is opened without.
         DeviceAllow = [
           "/dev/uinput rw"
-          "${link "pointer"} rw"
+          "${link "pointer"} r"
         ]
-        ++ lib.optional keyboard "${link "keys"} rw";
+        ++ lib.optional keyboard "${link "keys"} r";
         CapabilityBoundingSet = "";
         NoNewPrivileges = true;
         ProtectSystem = "strict";
