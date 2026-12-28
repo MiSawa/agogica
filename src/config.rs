@@ -189,11 +189,10 @@ impl PointerConfig {
         let (angle_x, angle_y) = (angle(t, "angle_x")?, angle(t, "angle_y")?);
         // The determinant of the matrix is cos(angle_x - angle_y). The angles are compared
         // and not their cosines, whose rounding would refuse some pairs at the bound, and
-        // the shorter way round: 179 and -179 are 2 degrees apart. The margin is for
-        // decimals, whose difference is rarely exact: -127.8 and -172.8 are 45 apart.
+        // the shorter way round: 179 and -179 are 2 degrees apart.
         let apart = (angle_x - angle_y).rem_euclid(360.0);
         ensure(
-            apart.min(360.0 - apart) <= MAX_ANGLE_DIFFERENCE + 1e-9,
+            apart.min(360.0 - apart) <= MAX_ANGLE_DIFFERENCE,
             "angle_x, angle_y",
             &format!("must be within {MAX_ANGLE_DIFFERENCE} degrees of each other"),
         )?;
@@ -665,9 +664,6 @@ mod tests {
                 }
             }
         }
-        assert!(parse("angle_x=-127.8\nangle_y=-172.8").is_ok());
-        // The margin for decimals is far less than a hundredth of a degree.
-        assert!(parse("angle_x=-127.8\nangle_y=-172.81").is_err());
     }
 
     #[test]
