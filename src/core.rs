@@ -67,11 +67,15 @@ pub struct Core {
     scroll: Scroll,
     /// The mode that was in force at the end of the last frame.
     mode: Option<Mode>,
-    /// The codes of the wheel axes of the device whose high-resolution axis only the
-    /// clone has, each with the code of that axis.
-    add_hi_res: Vec<(u16, u16)>,
+    /// The wheel axes of the device whose high-resolution axis only the clone has, each
+    /// with that axis.
+    add_hi_res: Vec<(RelativeAxisCode, RelativeAxisCode)>,
     /// By node: the events that have had no SYN_REPORT yet.
     pending: [Vec<InputEvent>; 2],
+}
+
+fn relative(axis: RelativeAxisCode, value: i32) -> InputEvent {
+    InputEvent::new(EventType::RELATIVE.0, axis.0, value)
 }
 
 fn time_us(ev: &InputEvent) -> u64 {
@@ -92,7 +96,7 @@ impl Core {
             keys: Keys::new(settings.keys.clone()),
             scroll: Scroll::default(),
             mode: None,
-            add_hi_res: made_up.map(|(low, high)| (low.0, high.0)).collect(),
+            add_hi_res: made_up.copied().collect(),
             pending: Default::default(),
         }
     }
@@ -200,22 +204,25 @@ impl Core {
         let (mut dx, mut dy) = (0i32, 0i32);
         let mut out = Vec::with_capacity(events.len() + 2);
         for ev in events {
-            let (ty, code, value) = (ev.event_type(), ev.code(), ev.value());
-            if ty == EventType::KEY {
-                self.keys.key(KeyCode(code), value, t_us, &mut out);
-            } else if ty == EventType::RELATIVE && code == RelativeAxisCode::REL_X.0 {
-                dx = dx.saturating_add(value);
-            } else if ty == EventType::RELATIVE && code == RelativeAxisCode::REL_Y.0 {
-                dy = dy.saturating_add(value);
-            } else {
-                out.push(InputEvent::new(ty.0, code, value));
-                // libinput makes up the high-resolution event of a click only until the
-                // device has sent one, as the clone does when a mode scrolls: after that a
-                // click without it would scroll nothing.
-                let is_low = |(low, _): &&(u16, u16)| ty == EventType::RELATIVE && *low == code;
-                if let Some((_, high)) = self.add_hi_res.iter().find(is_low) {
-                    out.push(InputEvent::new(ty.0, *high, value.saturating_mul(NOTCH)));
+            match ev.destructure() {
+                EventSummary::Key(_, key, value) => self.keys.key(key, value, t_us, &mut out),
+                EventSummary::RelativeAxis(_, RelativeAxisCode::REL_X, value) => {
+                    dx = dx.saturating_add(value);
                 }
+                EventSummary::RelativeAxis(_, RelativeAxisCode::REL_Y, value) => {
+                    dy = dy.saturating_add(value);
+                }
+                EventSummary::RelativeAxis(_, axis, value) => {
+                    out.push(relative(axis, value));
+                    // libinput makes up the high-resolution event of a click only until
+                    // the device has sent one, as the clone does when a mode scrolls:
+                    // after that a click without it would scroll nothing.
+                    let made_up = self.add_hi_res.iter().find(|(low, _)| *low == axis);
+                    if let Some((_, high)) = made_up {
+                        out.push(relative(*high, value.saturating_mul(NOTCH)));
+                    }
+                }
+                _ => out.push(InputEvent::new(ev.event_type().0, ev.code(), ev.value())),
             }
         }
         // A mode starts with nothing left of the motion that another took.
@@ -230,10 +237,10 @@ impl Core {
             _ if (dx, dy) == (0, 0) => {}
             None => {
                 let (ox, oy) = self.acc.frame(&self.live.pointer, t_us, dx, dy);
-                for (code, value) in [(RelativeAxisCode::REL_X, ox), (RelativeAxisCode::REL_Y, oy)]
+                for (axis, value) in [(RelativeAxisCode::REL_X, ox), (RelativeAxisCode::REL_Y, oy)]
                 {
                     if value != 0 {
-                        out.push(InputEvent::new(EventType::RELATIVE.0, code.0, value));
+                        out.push(relative(axis, value));
                     }
                 }
             }
@@ -816,15 +823,15 @@ mod tests {
         };
         // In the order of their codes.
         let all = vec![x, y, hwheel, wheel, wheel_hi, hwheel_hi];
-        let both = vec![(hwheel.0, hwheel_hi.0), (wheel.0, wheel_hi.0)];
+        let both = WHEELS.to_vec();
         assert_eq!(made(scroll(), &[x, y]), (all.clone(), both));
         // A wheel that has its high-resolution axis sends that itself.
-        let sideways = vec![(hwheel.0, hwheel_hi.0)];
+        let sideways = vec![(hwheel, hwheel_hi)];
         assert_eq!(
             made(scroll(), &[x, y, wheel, wheel_hi]),
             (all.clone(), sideways)
         );
-        let up_and_down = vec![(wheel.0, wheel_hi.0)];
+        let up_and_down = vec![(wheel, wheel_hi)];
         assert_eq!(
             made(scroll(), &[x, y, hwheel, hwheel_hi, wheel]),
             (all, up_and_down)

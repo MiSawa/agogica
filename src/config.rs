@@ -116,6 +116,57 @@ fn angle(t: &mut Table, key: &str) -> Result<f64, String> {
     Ok(x)
 }
 
+/// The curve of `mode`, from the keys of `[pointer]` that belong to it.
+fn curve(t: &mut Table, mode: Option<&str>) -> Result<Curve, String> {
+    match mode {
+        None => Ok(Curve::Identity),
+        Some("linear") => {
+            let accel = required(t, "accel", "linear")?;
+            ensure(accel >= 0.0, "accel", "must not be negative")?;
+            let offset = required(t, "offset", "linear")?;
+            ensure(offset >= 0.0, "offset", "must not be negative")?;
+            let cap = t.remove("cap").map(|v| number(&v, "cap")).transpose()?;
+            ensure(
+                cap.is_none_or(|c| c >= 1.0),
+                "cap",
+                "must be at least 1 (a gain of 1 is no acceleration)",
+            )?;
+            Ok(Curve::Linear { accel, offset, cap })
+        }
+        Some("lut") => {
+            let step = required(t, "step", "lut")?;
+            ensure(
+                step >= MIN_STEP,
+                "step",
+                &format!("must be at least {MIN_STEP:e}"),
+            )?;
+            let points = match t.remove("points") {
+                Some(Value::Array(a)) => a
+                    .iter()
+                    .map(|p| number(p, "points"))
+                    .collect::<Result<Vec<f64>, String>>()?,
+                Some(_) => return Err("points: expected an array".into()),
+                None => return Err("points: must be set for mode lut".into()),
+            };
+            ensure(points.len() >= 2, "points", "need at least 2 points")?;
+            ensure(
+                points.len() <= MAX_POINTS,
+                "points",
+                &format!("need at most {MAX_POINTS} points"),
+            )?;
+            // From 0 and never down, so none is negative.
+            ensure(points[0] == 0.0, "points", "the first point must be 0")?;
+            ensure(
+                points.windows(2).all(|w| w[0] <= w[1]),
+                "points",
+                "must not decrease",
+            )?;
+            Ok(Curve::Lut { step, points })
+        }
+        Some(other) => Err(format!("mode: unknown mode {other:?} (linear or lut)")),
+    }
+}
+
 impl PointerConfig {
     pub fn from_table(t: &Table) -> Result<PointerConfig, String> {
         let t = &mut t.clone();
@@ -144,53 +195,7 @@ impl PointerConfig {
             "angle_x, angle_y",
             &format!("must be within {MAX_ANGLE_DIFFERENCE} degrees of each other"),
         )?;
-        let curve = match mode.as_deref() {
-            None => Curve::Identity,
-            Some("linear") => {
-                let accel = required(t, "accel", "linear")?;
-                ensure(accel >= 0.0, "accel", "must not be negative")?;
-                let offset = required(t, "offset", "linear")?;
-                ensure(offset >= 0.0, "offset", "must not be negative")?;
-                let cap = t.remove("cap").map(|v| number(&v, "cap")).transpose()?;
-                ensure(
-                    cap.is_none_or(|c| c >= 1.0),
-                    "cap",
-                    "must be at least 1 (a gain of 1 is no acceleration)",
-                )?;
-                Curve::Linear { accel, offset, cap }
-            }
-            Some("lut") => {
-                let step = required(t, "step", "lut")?;
-                ensure(
-                    step >= MIN_STEP,
-                    "step",
-                    &format!("must be at least {MIN_STEP:e}"),
-                )?;
-                let points = match t.remove("points") {
-                    Some(Value::Array(a)) => a
-                        .iter()
-                        .map(|p| number(p, "points"))
-                        .collect::<Result<Vec<f64>, String>>()?,
-                    Some(_) => return Err("points: expected an array".into()),
-                    None => return Err("points: must be set for mode lut".into()),
-                };
-                ensure(points.len() >= 2, "points", "need at least 2 points")?;
-                ensure(
-                    points.len() <= MAX_POINTS,
-                    "points",
-                    &format!("need at most {MAX_POINTS} points"),
-                )?;
-                // From 0 and never down, so none is negative.
-                ensure(points[0] == 0.0, "points", "the first point must be 0")?;
-                ensure(
-                    points.windows(2).all(|w| w[0] <= w[1]),
-                    "points",
-                    "must not decrease",
-                )?;
-                Curve::Lut { step, points }
-            }
-            Some(other) => return Err(format!("mode: unknown mode {other:?} (linear or lut)")),
-        };
+        let curve = curve(t, mode.as_deref())?;
         if let Some(k) = t.keys().next() {
             return Err(match mode {
                 Some(mode) => format!("{k:?}: unknown key for mode {mode}"),
