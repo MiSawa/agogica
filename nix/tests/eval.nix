@@ -57,7 +57,8 @@ let
     name: dev:
     let
       c = system { devices.${name} = dev; };
-      service = c.systemd.services."agogica-${name}@";
+      service =
+        c.systemd.services."agogica-${name}${lib.optionalString (dev.grabKeyboard or false) ":keys"}@";
     in
     {
       inherit (service) bindsTo requisite after;
@@ -135,6 +136,8 @@ assert lib.assertMsg (
     ]
   && given "AGOGICA_SIDE" rules == [ "pointer" ]
   && given "AGOGICA_KEY" rules == [ "%k" ]
+  && given "AGOGICA_TEMPLATE" rules == [ "agogica-x" ]
+  && given "[.]AGOGICA_DEVICE" rules == [ ]
 ) "a device without grabKeyboard is not served by its node alone";
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002" // { grabKeyboard = true; });
@@ -158,6 +161,7 @@ assert lib.assertMsg (
       "keys"
     ]
   && lib.unique (given "AGOGICA_KEY" rules) == [ "$env{.AGOGICA_DEVICE}" ]
+  && lib.unique (given "AGOGICA_TEMPLATE" rules) == [ "agogica-x:keys" ]
   # A dot in the key of an instance would hide its template from a switch of NixOS.
   && lib.length (given "[.]AGOGICA_DEVICE" rules) == 2
   && lib.all (key: !lib.hasInfix "." key) (given "[.]AGOGICA_DEVICE" rules)

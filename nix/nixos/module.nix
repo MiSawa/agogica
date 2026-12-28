@@ -238,6 +238,11 @@ let
     + ''
       ${node}, SUBSYSTEMS=="input", ATTRS{uniq}=="${address}", ENV{.AGOGICA_DEVICE}="mac$attr{uniq}"
     '';
+  # The template of the instances of an entry. A switch starts the instances of a
+  # template that changed again under their keys, which a change of grabKeyboard leaves
+  # without links: with another name, the old template is gone and its instances are only
+  # stopped. The name of a device has no colon, so no other entry has this template.
+  template = name: dev: "agogica-${name}${lib.optionalString (dev.grabKeyboard or false) ":keys"}";
   # A node that an instance serves is named with the entry, the side of the device that
   # it is, and the key of the instance: the node itself, or with grabKeyboard the device,
   # which is the same on both sides.
@@ -246,7 +251,7 @@ let
     let
       key = if dev.grabKeyboard then "$env{.AGOGICA_DEVICE}" else "%k";
       line = is: side: ''
-        ${node}, ${is}, ${ofDevice dev}, ENV{AGOGICA_NAME}="${name}", ENV{AGOGICA_SIDE}="${side}", ENV{AGOGICA_KEY}="${key}"
+        ${node}, ${is}, ${ofDevice dev}, ENV{AGOGICA_NAME}="${name}", ENV{AGOGICA_TEMPLATE}="${template name dev}", ENV{AGOGICA_SIDE}="${side}", ENV{AGOGICA_KEY}="${key}"
       '';
     in
     line ''ENV{ID_INPUT_MOUSE}=="1"'' "pointer"
@@ -254,15 +259,15 @@ let
       line ''ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1"'' "keys"
     );
   rules =
-    physical
+    lib.optionalString (lib.any (dev: dev.grabKeyboard) (lib.attrValues cfg.devices)) physical
     + lib.concatStrings (lib.mapAttrsToList rule cfg.devices)
     + lib.optionalString (cfg.default != null) ''
-      ${node}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default", ENV{AGOGICA_SIDE}="pointer", ENV{AGOGICA_KEY}="%k"
+      ${node}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default", ENV{AGOGICA_TEMPLATE}="${template "default" cfg.default}", ENV{AGOGICA_SIDE}="pointer", ENV{AGOGICA_KEY}="%k"
     ''
     # Each side wants the instance, which so starts when the last of them comes. A node
     # with a name and no key, as its device could not be told from another, is not served.
     + ''
-      ${node}, ENV{AGOGICA_KEY}!="", SYMLINK+="agogica/$env{AGOGICA_NAME}/$env{AGOGICA_KEY}/$env{AGOGICA_SIDE}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-$env{AGOGICA_NAME}@$env{AGOGICA_KEY}.service"
+      ${node}, ENV{AGOGICA_KEY}!="", SYMLINK+="agogica/$env{AGOGICA_NAME}/$env{AGOGICA_KEY}/$env{AGOGICA_SIDE}", TAG+="systemd", ENV{SYSTEMD_WANTS}+="$env{AGOGICA_TEMPLATE}@$env{AGOGICA_KEY}.service"
     '';
   instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { inherit (cfg) default; };
 
@@ -407,7 +412,10 @@ in
                 device by its USB device or by its Bluetooth address, and the service can
                 open only these two. Two devices of this model are served each on its
                 own, unless they share one USB device, such as a receiver, which is not
-                supported. A device that has neither a USB device nor a Bluetooth address,
+                supported, and neither is a device with more than one keyboard node or
+                more than one mouse node: each would claim the one link, and which of
+                them is grabbed may change from plug to plug. A device that has neither a
+                USB device nor a Bluetooth address,
                 or that has no keyboard node, is not served. A button for which the
                 device sends the press and the release together cannot be held.
               '';
@@ -463,12 +471,13 @@ in
     services.udev.extraRules = rules;
 
     systemd.services =
-      lib.mapAttrs' (name: dev: lib.nameValuePair "agogica-${name}@" (service name dev)) instances
+      lib.mapAttrs' (name: dev: lib.nameValuePair "${template name dev}@" (service name dev)) instances
       // {
-        # udev acts on SYSTEMD_WANTS when a device appears, so a device that is already
-        # plugged in when a device entry is added would not get an instance. Replay the
-        # rules and start what they name. An instance of a name that a node has no more
-        # stops by itself, as its link goes.
+        # systemd starts what a node wants when the node appears and at each of its change
+        # events while that is not active, and udev names what a node wants when it runs
+        # the rules. So that a device that is plugged already gets the instance of new
+        # rules, and loses the links of the old, with which their instance stops, run the
+        # rules again. The switch waits until udev is done.
         agogica-attach = lib.mkIf (instances != { }) {
           description = "Start agogica for pointers that are already present";
           wantedBy = [ "multi-user.target" ];
@@ -480,19 +489,14 @@ in
           restartTriggers = [
             rules
           ]
-          ++ lib.mapAttrsToList (name: _: config.systemd.units."agogica-${name}@.service".unit) instances;
-          path = [ config.systemd.package ];
+          ++ lib.mapAttrsToList (
+            name: dev: config.systemd.units."${template name dev}@.service".unit
+          ) instances;
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
+            ExecStart = "${config.systemd.package}/bin/udevadm trigger --settle --action=change --subsystem-match=input --sysname-match=event*";
           };
-          script = ''
-            udevadm trigger --action=change --subsystem-match=input --sysname-match='event*'
-            udevadm settle
-            for node in /dev/input/event*; do
-              udevadm info --query=property --property=SYSTEMD_WANTS --value "$node" || true
-            done | tr ' ' '\n' | grep -x 'agogica-.*@.*\.service' | sort -u | xargs -r systemctl start --no-block
-          '';
         };
       };
   };

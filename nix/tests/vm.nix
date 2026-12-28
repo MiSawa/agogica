@@ -64,6 +64,7 @@ testers.runNixOSTest {
       specialisation = {
         sens.configuration.services.agogica.devices.test.pointer.sens = lib.mkForce 0.3;
         nodev.configuration.services.agogica.devices = lib.mkForce { };
+        plain.configuration.services.agogica.devices.with-keys.grabKeyboard = lib.mkForce false;
       };
       boot.kernelModules = [ "uhid" ];
       environment.systemPackages = [
@@ -135,9 +136,9 @@ testers.runNixOSTest {
         return machine.wait_until_succeeds(f"{found} | grep .", timeout=SOON).strip()
 
 
-    def served(since, name, mouse, source=BASE):
-        """Waits until the instance of `name` has grabbed the mouse, and names its unit."""
-        unit = f"agogica-{name}@{key(mouse)}.service"
+    def served(since, name, mouse, source=BASE, suffix=""):
+        """Waits until the instance of `name` has grabbed the mouse, and names its unit, whose template has the suffix."""
+        unit = f"agogica-{name}{suffix}@{key(mouse)}.service"
         logged(since, unit, f'serving as "agogica {name}" with the {source}')
         return unit
 
@@ -471,10 +472,10 @@ testers.runNixOSTest {
         fake(f"{FIFO}.3", COMBO, "12ab", "5679", uniq="02:00:00:00:00:01", kind="combo")
         keyboard = f"{COMBO} Keyboard"
         keyed = dict(fifo=f"{FIFO}.3", phys=f"{COMBO} Mouse", virt="agogica with-keys")
-        combo = served(since, "with-keys", keyed["phys"])
+        combo = served(since, "with-keys", keyed["phys"], suffix=":keys")
         logged(since, combo, 'serving as "agogica with-keys keyboard"')
         # The instance is named after the device, by which udev links its two nodes.
-        assert combo == "agogica-with-keys@mac02:00:00:00:00:01.service", combo
+        assert combo == "agogica-with-keys:keys@mac02:00:00:00:00:01.service", combo
         for side, name in [("pointer", keyed["phys"]), ("keys", keyboard)]:
             machine.succeed(f"test /dev/agogica/with-keys/mac02:00:00:00:00:01/{side} -ef /dev/input/{node(name)}")
         files = {keyboard: "/tmp/keys-node", "agogica with-keys keyboard": "/tmp/keys-clone", "agogica with-keys": "/tmp/mouse-clone"}
@@ -502,8 +503,9 @@ testers.runNixOSTest {
 
     with subtest("the start of an instance without the link of its keyboard fails at once, and leaves it inactive"):
         # No device has this address. The unit of a link that is not there would be waited for.
-        absent = "agogica-with-keys@mac02:00:00:00:00:09.service"
-        machine.fail(f"timeout 10 systemctl start {absent}")
+        absent = "agogica-with-keys:keys@mac02:00:00:00:00:09.service"
+        status, _ = machine.execute(f"timeout 10 systemctl start {absent}")
+        assert status not in (0, 124), status
         assert machine.succeed(f"systemctl show -p ActiveState --value {absent}") == "inactive\n"
 
     with subtest("a change event of its nodes does not start an instance again"):
@@ -526,7 +528,7 @@ testers.runNixOSTest {
         pid = main_pid(combo)
         since = cursor()
         fake(f"{FIFO}.4", TWIN, "12ab", "5679", uniq="02:00:00:00:00:02", kind="combo")
-        twin = served(since, "with-keys", f"{TWIN} Mouse")
+        twin = served(since, "with-keys", f"{TWIN} Mouse", suffix=":keys")
         logged(since, twin, 'serving as "agogica with-keys keyboard"')
         assert twin != combo and main_pid(combo) == pid, twin
         # The clones of the two differ in nothing but their nodes.
@@ -548,6 +550,18 @@ testers.runNixOSTest {
         machine.wait_until_fails(f"systemctl is-active {twin}", timeout=SOON)
         machine.wait_until_fails(f"test -e /sys/class/input/{other}", timeout=SOON)
         assert main_pid(combo) == pid
+        assert moved("move 100 0", **keyed) == [[12, 0]]
+
+    with subtest("a switch that takes grabKeyboard from a plugged device, and one that gives it back, serve the device under the other template"):
+        since = cursor()
+        machine.succeed(f"{base}/specialisation/plain/bin/switch-to-configuration test")
+        plain = served(since, "with-keys", keyed["phys"])
+        machine.wait_until_fails(f"systemctl is-active {combo}", timeout=SOON)
+        assert moved("move 100 0", **keyed) == [[12, 0]]
+        since = cursor()
+        machine.succeed(f"{base}/bin/switch-to-configuration test")
+        assert served(since, "with-keys", keyed["phys"], suffix=":keys") == combo
+        machine.wait_until_fails(f"systemctl is-active {plain}", timeout=SOON)
         assert moved("move 100 0", **keyed) == [[12, 0]]
 
     with subtest("destroying the mouse stops the instance and removes the clone"):
