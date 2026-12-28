@@ -1,5 +1,6 @@
-use crate::curve::{Curve, PointerConfig};
+use crate::curve::Curve;
 use crate::keys::{Binding, Bindings};
+use crate::pointer::PointerConfig;
 use crate::scroll::{Mode, ScrollConfig};
 use evdev::KeyCode;
 use std::fs;
@@ -433,7 +434,7 @@ pub struct DeviceConfig {
 impl DeviceConfig {
     /// Nothing configured.
     pub const DEFAULT: DeviceConfig = DeviceConfig {
-        pointer: PointerConfig::FLAT,
+        pointer: PointerConfig::DEFAULT,
         scroll: ScrollConfig::DEFAULT,
         keys: Bindings::new(),
     };
@@ -905,8 +906,8 @@ mod tests {
 
     #[test]
     fn without_a_mode_there_is_no_curve_and_its_keys_are_refused() {
-        assert_eq!(parse("").unwrap(), PointerConfig::FLAT);
-        assert!(written(&PointerConfig::FLAT).is_empty());
+        assert_eq!(parse("").unwrap(), PointerConfig::DEFAULT);
+        assert!(written(&PointerConfig::DEFAULT).is_empty());
         let s = parse("sens=0.5\ncalib_y=2").unwrap();
         assert_eq!((s.sens, s.calib_y, &s.curve), (0.5, 2.0, &Curve::Identity));
         assert_eq!(PointerConfig::from_table(&written(&s)).unwrap(), s);
@@ -955,8 +956,8 @@ mod tests {
         let pointer = "[pointer]\nmode='linear'\nsens=1\naccel=0\noffset=0\n";
         let s = parse(pointer).unwrap();
         assert_eq!(parse(&override_text(&s.non_default())).unwrap(), s);
-        assert_eq!(parse("").unwrap().pointer, PointerConfig::FLAT);
-        assert_eq!(parse("[pointer]").unwrap().pointer, PointerConfig::FLAT);
+        assert_eq!(parse("").unwrap().pointer, PointerConfig::DEFAULT);
+        assert_eq!(parse("[pointer]").unwrap().pointer, PointerConfig::DEFAULT);
         for bad in [
             "pointer=1",
             "[pointer]\nmode='linear'",

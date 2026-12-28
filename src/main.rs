@@ -1,8 +1,8 @@
-mod accel;
 mod config;
 mod curve;
 mod daemon;
 mod keys;
+mod pointer;
 mod scroll;
 mod show;
 

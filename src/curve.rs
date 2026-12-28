@@ -1,19 +1,3 @@
-/// The settings as they are written. `accel::PointerTransform` is what a frame uses, and
-/// `config` reads and writes them as TOML.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PointerConfig {
-    pub sens: f64,
-    pub sens_x: f64,
-    pub sens_y: f64,
-    pub calib: f64,
-    pub calib_x: f64,
-    pub calib_y: f64,
-    /// Degrees, clockwise on screen (evdev y points down).
-    pub angle_x: f64,
-    pub angle_y: f64,
-    pub curve: Curve,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Curve {
     /// No `mode`: the output speed is the input speed.
@@ -79,39 +63,10 @@ impl Curve {
     }
 }
 
-impl PointerConfig {
-    /// Every key at its default, as without `[pointer]`.
-    pub const FLAT: PointerConfig = PointerConfig {
-        sens: 1.0,
-        sens_x: 1.0,
-        sens_y: 1.0,
-        calib: 1.0,
-        calib_x: 1.0,
-        calib_y: 1.0,
-        angle_x: 0.0,
-        angle_y: 0.0,
-        curve: Curve::Identity,
-    };
-}
-
-#[cfg(test)]
-impl PointerConfig {
-    pub fn linear(sens: f64, accel: f64, offset: f64, cap: Option<f64>) -> PointerConfig {
-        PointerConfig {
-            sens,
-            curve: Curve::Linear { accel, offset, cap },
-            ..Self::FLAT
-        }
-    }
-
-    pub fn example_trackball() -> PointerConfig {
-        Self::linear(0.12, 0.6, 1.6, Some(10.0))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pointer::PointerConfig;
 
     fn output_speed(s: &PointerConfig, v: f64) -> f64 {
         s.sens * s.curve.output_speed(v)
@@ -203,7 +158,7 @@ mod tests {
         let s = PointerConfig {
             sens: 2.0,
             curve,
-            ..PointerConfig::FLAT
+            ..PointerConfig::DEFAULT
         };
         near(output_speed(&s, 0.0), 0.0, 1e-9);
         near(output_speed(&s, 1.0), 4.0, 1e-9);

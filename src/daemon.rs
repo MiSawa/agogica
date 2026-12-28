@@ -1,6 +1,6 @@
-use crate::accel::{Accelerator, PointerTransform};
 use crate::config::{self, DeviceConfig};
 use crate::keys::{Binding, Keys};
+use crate::pointer::{Accelerator, PointerTransform};
 use crate::scroll::{Mode, NOTCH, Scroll, ScrollTransform, WHEELS};
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
@@ -585,8 +585,8 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::curve::PointerConfig;
     use crate::keys::Bindings;
+    use crate::pointer::PointerConfig;
     use evdev::MiscCode;
 
     const SYN: (EventType, u16) = (
@@ -647,7 +647,7 @@ mod tests {
         let double = Live::from(&DeviceConfig {
             pointer: PointerConfig {
                 sens: 2.0,
-                ..PointerConfig::FLAT
+                ..PointerConfig::DEFAULT
             },
             ..DeviceConfig::DEFAULT
         });

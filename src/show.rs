@@ -1,5 +1,5 @@
 use crate::config::{self, DeviceConfig, Resolved, TUNABLE};
-use crate::curve::PointerConfig;
+use crate::pointer::PointerConfig;
 use toml::{Table, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -504,7 +504,7 @@ scroll.idle_ms  300 -> 1000
         assert_eq!(curve(&s, &[50.0]).lines().count(), 3);
         assert_eq!(row(curve(&s, &[50.0])), ["50", "54.222", "1.084"]);
         assert_eq!(
-            row(curve(&PointerConfig::FLAT, &[50.0])),
+            row(curve(&PointerConfig::DEFAULT, &[50.0])),
             ["50", "50.000", "1.000"]
         );
     }

@@ -1,4 +1,50 @@
-use crate::curve::{Curve, PointerConfig};
+use crate::curve::Curve;
+
+/// The settings as they are written. `PointerTransform` is what a frame uses, and
+/// `config` reads and writes them as TOML.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointerConfig {
+    pub sens: f64,
+    pub sens_x: f64,
+    pub sens_y: f64,
+    pub calib: f64,
+    pub calib_x: f64,
+    pub calib_y: f64,
+    /// Degrees, clockwise on screen (evdev y points down).
+    pub angle_x: f64,
+    pub angle_y: f64,
+    pub curve: Curve,
+}
+
+impl PointerConfig {
+    /// Every key at its default, as without `[pointer]`.
+    pub const DEFAULT: PointerConfig = PointerConfig {
+        sens: 1.0,
+        sens_x: 1.0,
+        sens_y: 1.0,
+        calib: 1.0,
+        calib_x: 1.0,
+        calib_y: 1.0,
+        angle_x: 0.0,
+        angle_y: 0.0,
+        curve: Curve::Identity,
+    };
+}
+
+#[cfg(test)]
+impl PointerConfig {
+    pub fn linear(sens: f64, accel: f64, offset: f64, cap: Option<f64>) -> PointerConfig {
+        PointerConfig {
+            sens,
+            curve: Curve::Linear { accel, offset, cap },
+            ..Self::DEFAULT
+        }
+    }
+
+    pub fn example_trackball() -> PointerConfig {
+        Self::linear(0.12, 0.6, 1.6, Some(10.0))
+    }
+}
 
 /// The time between two frames counts as no less and no more than this: 0.1 ms and 100 ms.
 const MIN_DT_US: u64 = 100;
@@ -85,7 +131,7 @@ mod tests {
     use super::*;
     use crate::config::DeviceConfig;
 
-    const FLAT: PointerConfig = PointerConfig::FLAT;
+    const FLAT: PointerConfig = PointerConfig::DEFAULT;
 
     fn transform(c: PointerConfig) -> PointerTransform {
         PointerTransform::from(&c)
