@@ -2,7 +2,8 @@
 //! write, laid over the configured settings, and changed by `try` and `reset`.
 
 use crate::config::{
-    CURVE_KEYS, DeviceConfig, MAX_FILE_LEN, base_path, file_text, nest, plain, read, read_settings,
+    CURVE_KEYS, DeviceConfig, MAX_FILE_LEN, Source, base_path, file_text, nest, plain, read,
+    read_settings,
 };
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -42,8 +43,8 @@ fn of_curve(key: &str) -> bool {
 /// Lays `over` on `under`, both with keys as `table.key`. When it names another pointer
 /// mode than `mode`, the one in force if there is one, the keys of that mode's curve go
 /// first.
-fn lay(under: &mut Table, mode: Option<&Value>, over: Table) {
-    if over.get("pointer.mode").is_some_and(|m| Some(m) != mode) {
+fn lay(under: &mut Table, mode: Option<&str>, over: Table) {
+    if over.get("pointer.mode").is_some_and(|m| m.as_str() != mode) {
         under.retain(|key, _| !of_curve(key));
     }
     under.extend(over);
@@ -70,8 +71,7 @@ impl Resolved {
     /// `changes` has keys as `table.key`, of the tables that may change.
     pub fn new(base: DeviceConfig, changes: Table) -> Result<Resolved, String> {
         let mut flat = base.non_default();
-        let mode = flat.get("pointer.mode").cloned();
-        lay(&mut flat, mode.as_ref(), changes.clone());
+        lay(&mut flat, base.pointer.curve.mode(), changes.clone());
         let settings = DeviceConfig::from_table(&nest(&flat))?;
         Ok(Resolved {
             base,
@@ -91,12 +91,11 @@ impl Resolved {
     }
 }
 
-/// `file` is the override, `None` when there is none. One that cannot be read, or that
+/// `file` is the override, empty when there is none. One that cannot be read, or that
 /// does not give valid settings over this base, is ignored whole and never applied in
 /// part.
-fn resolved(base: DeviceConfig, file: Result<Option<Table>, String>) -> Resolved {
-    let loaded =
-        file.and_then(|file| Resolved::new(base.clone(), changes_of(file.unwrap_or_default())?));
+fn resolved(base: DeviceConfig, file: Result<Table, String>) -> Resolved {
+    let loaded = file.and_then(|file| Resolved::new(base.clone(), changes_of(file)?));
     loaded.unwrap_or_else(|why| Resolved {
         settings: base.clone(),
         base,
@@ -116,10 +115,9 @@ pub fn resolve(name: &str) -> Result<Resolved, String> {
     }
     let base = read_settings(&base_path(name))?;
     let path = override_path(name);
-    let file = match read(&path, false) {
-        Ok(table) => Ok(Some(table)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
+    let file = match read(&path, Source::Override) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Table::new()),
+        file => file.map_err(|e| e.to_string()),
     };
     let mut resolved = resolved(base, file);
     resolved.ignored = resolved
@@ -163,11 +161,7 @@ pub fn assign(r: &Resolved, args: &[String]) -> Result<Resolved, String> {
         }
     }
     let mut changes = r.changes.clone();
-    lay(
-        &mut changes,
-        r.settings.non_default().get("pointer.mode"),
-        given,
-    );
+    lay(&mut changes, r.settings.pointer.curve.mode(), given);
     Resolved::new(r.base.clone(), changes)
 }
 
@@ -189,7 +183,7 @@ pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
             format!("{key} has no temporary change")
         });
     }
-    let mode = |c: &DeviceConfig| c.full().remove("pointer.mode");
+    let mode = |c: &DeviceConfig| c.pointer.curve.mode();
     if !changes.contains_key("pointer.mode") && mode(&r.settings) != mode(&r.base) {
         changes.retain(|key, _| !of_curve(key));
     }
@@ -252,11 +246,11 @@ mod tests {
     }
 
     fn configured() -> Resolved {
-        resolved(DeviceConfig::example(), Ok(None))
+        resolved(DeviceConfig::example(), Ok(Table::new()))
     }
 
     fn with_override(file: &str) -> Resolved {
-        resolved(DeviceConfig::example(), Ok(Some(file.parse().unwrap())))
+        resolved(DeviceConfig::example(), Ok(file.parse().unwrap()))
     }
 
     fn keys(r: &Resolved) -> Vec<&str> {
@@ -271,6 +265,7 @@ mod tests {
 
     #[test]
     fn the_override_is_laid_over_the_base_key_by_key() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         assert_eq!(configured().settings, DeviceConfig::example());
         assert_eq!(configured().state(), "configured settings");
         let r = with_override("[pointer]\nsens = 0.5\naccel = 1");
@@ -290,6 +285,7 @@ mod tests {
 
     #[test]
     fn an_override_with_another_mode_takes_the_place_of_the_base_curve() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = with_override("[pointer]\nmode = 'lut'\nstep = 1\npoints = [0, 1, 3]\nsens_y = 2");
         let lut = "mode='lut'\nsens=0.12\nsens_y=2\nstep=1\npoints=[0,1,3]";
         let lut = PointerConfig::from_table(&lut.parse().unwrap()).unwrap();
@@ -303,6 +299,7 @@ mod tests {
 
     #[test]
     fn an_override_that_cannot_be_used_is_passed_over_as_a_whole() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let unreadable = resolved(DeviceConfig::example(), Err("not a regular file".into()));
         assert_eq!(unreadable.ignored.as_deref(), Some("not a regular file"));
         for bad in [
@@ -327,6 +324,7 @@ mod tests {
 
     #[test]
     fn the_reason_an_override_is_passed_over_is_one_short_line_of_plain_text() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = with_override("[pointer]\n\"\\u001b[2J\\nforged\" = 1");
         let why = r.ignored.unwrap();
         assert!(why.contains("\\u{1b}[2J\\nforged"), "{why}");
@@ -341,12 +339,14 @@ mod tests {
 
     #[test]
     fn try_writes_no_inline_table_which_an_override_may_not_have() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = assign(&configured(), &args(&LUT)).unwrap();
         assert!(!override_text(&r.changes).contains('{'));
     }
 
     #[test]
     fn try_adds_to_the_changes_there_are() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = assign(&configured(), &args(&["pointer.sens=0.2", "pointer.cap=5"])).unwrap();
         let r = assign(&r, &args(&["pointer.accel = 1"])).unwrap();
         assert_eq!(keys(&r), ["pointer.accel", "pointer.cap", "pointer.sens"]);
@@ -359,6 +359,7 @@ mod tests {
 
     #[test]
     fn a_change_stays_one_when_the_configured_value_comes_to_equal_it() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = assign(&configured(), &args(&["pointer.sens=0.5"])).unwrap();
         let pointer = PointerConfig::linear(0.5, 0.6, 1.6, Some(10.0));
         let rebuilt = resolved(
@@ -366,7 +367,7 @@ mod tests {
                 pointer,
                 ..DeviceConfig::DEFAULT
             },
-            Ok(Some(override_text(&r.changes).parse().unwrap())),
+            Ok(override_text(&r.changes).parse().unwrap()),
         );
         assert_eq!(
             (keys(&rebuilt), rebuilt.state()),
@@ -379,6 +380,7 @@ mod tests {
 
     #[test]
     fn try_with_a_new_mode_drops_the_changes_to_the_old_curve() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = assign(
             &configured(),
             &args(&["pointer.accel=1", "pointer.sens_y=1.5"]),
@@ -409,20 +411,17 @@ mod tests {
 
     #[test]
     fn a_base_without_a_mode_takes_one_as_a_change_and_gives_it_back_on_reset() {
-        let flat = || resolved(DeviceConfig::from_table(&Table::new()).unwrap(), Ok(None));
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let nothing = DeviceConfig::from_table(&Table::new()).unwrap();
+        let flat = || resolved(nothing.clone(), Ok(Table::new()));
         let linear = ["pointer.mode=linear", "pointer.accel=1", "pointer.offset=2"];
         let r = assign(&flat(), &args(&linear)).unwrap();
         assert_eq!(
             r.settings.pointer,
             PointerConfig::linear(1.0, 1.0, 2.0, None)
         );
-        assert_eq!(
-            resolved(
-                flat().base,
-                Ok(Some(override_text(&r.changes).parse().unwrap()))
-            ),
-            r
-        );
+        let again = resolved(flat().base, Ok(override_text(&r.changes).parse().unwrap()));
+        assert_eq!(again, r);
         let lut = assign(&r, &args(&LUT)).unwrap();
         assert_eq!(
             keys(&lut),
@@ -434,10 +433,7 @@ mod tests {
         for bad in [&["pointer.accel=1"][..], &["pointer.mode=linear"]] {
             assert!(assign(&flat(), &args(bad)).is_err(), "{bad:?}");
         }
-        let passed_over = resolved(
-            flat().base,
-            Ok(Some("[pointer]\naccel = 1".parse().unwrap())),
-        );
+        let passed_over = resolved(flat().base, Ok("[pointer]\naccel = 1".parse().unwrap()));
         assert_eq!(
             passed_over.ignored.as_deref(),
             Some("pointer.accel: needs pointer.mode (linear or lut)")
@@ -447,6 +443,7 @@ mod tests {
 
     #[test]
     fn reset_of_keys_puts_those_back_to_the_configured_values() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = assign(&configured(), &args(&["pointer.sens=0.5", "pointer.cap=5"])).unwrap();
         let capped = unassign(&r, &args(&["pointer.cap", "pointer.cap"])).unwrap();
         assert_eq!(keys(&capped), ["pointer.sens"]);
@@ -468,6 +465,7 @@ mod tests {
 
     #[test]
     fn reset_of_a_changed_mode_takes_the_changes_to_its_curve_along() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = assign(&configured(), &args(&LUT)).unwrap();
         for keys in [
             &["pointer.mode"][..],
@@ -497,6 +495,7 @@ mod tests {
 
     #[test]
     fn try_rejects_bad_values() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         for bad in [
             &["pointer.sens=nan"][..],
             &["pointer.sens=-1"],
@@ -529,6 +528,7 @@ mod tests {
 
     #[test]
     fn an_override_changes_scroll_as_it_changes_pointer() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = with_override("[scroll]\nstep = 30\n[pointer]\nsens = 0.5");
         assert_eq!(
             (r.settings.scroll.step, r.settings.scroll.idle_ms),
@@ -578,6 +578,7 @@ mod tests {
 
     #[test]
     fn an_override_with_keys_is_passed_over_and_the_configured_keys_stay() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let keys = "[keys]\nBTN_SIDE = 'KEY_HOME'".parse().unwrap();
         let keys = DeviceConfig::from_table(&keys).unwrap().keys;
         let bound = || DeviceConfig {
@@ -589,7 +590,7 @@ mod tests {
             "[pointer]\nsens = 0.5\n[keys]\nBTN_LEFT = 'KEY_A'",
             "[scroll]\nstep = 30\n[keys]",
         ] {
-            let r = resolved(bound(), Ok(Some(bad.parse().unwrap())));
+            let r = resolved(bound(), Ok(bad.parse().unwrap()));
             assert_eq!(
                 r.ignored.as_deref(),
                 Some("expected [pointer] and [scroll] tables and nothing else"),
@@ -601,7 +602,7 @@ mod tests {
                 "{bad}"
             );
         }
-        let r = resolved(bound(), Ok(Some("[scroll]\nstep = 30".parse().unwrap())));
+        let r = resolved(bound(), Ok("[scroll]\nstep = 30".parse().unwrap()));
         assert_eq!(
             (r.settings.scroll.step, &r.settings.keys),
             (30.0, &bound().keys)
@@ -610,6 +611,7 @@ mod tests {
 
     #[test]
     fn try_and_reset_take_the_keys_of_scroll_and_refuse_those_of_keys() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let r = assign(
             &configured(),
             &args(&["scroll.step=30", "pointer.sens=0.5"]),

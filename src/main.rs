@@ -21,7 +21,7 @@ enum Command {
     List,
     Show {
         name: String,
-        format: Option<Format>,
+        format: Format,
         changed: bool,
     },
     Curve {
@@ -103,7 +103,7 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
             "nix" => Ok(Format::Nix),
             _ => Err(format!("unknown format {format:?} (toml or nix)")),
         })
-        .optional();
+        .fallback(Format::Table);
     let changed = long("changed")
         .help("only the keys that differ from the configured settings")
         .switch();
@@ -288,6 +288,7 @@ mod tests {
 
     #[test]
     fn each_subcommand_takes_its_arguments() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let name = || "mx-ergo".to_string();
         let show = |format, changed| Command::Show {
             name: name(),
@@ -309,14 +310,14 @@ mod tests {
         };
         for (args, command) in [
             (&["list"][..], Command::List),
-            (&["show", "mx-ergo"], show(None, false)),
+            (&["show", "mx-ergo"], show(Format::Table, false)),
             (
                 &["show", "mx-ergo", "--format", "toml"],
-                show(Some(Format::Toml), false),
+                show(Format::Toml, false),
             ),
             (
                 &["show", "--changed", "--format=nix", "mx-ergo"],
-                show(Some(Format::Nix), true),
+                show(Format::Nix, true),
             ),
             (&["curve", "mx-ergo"], curve(&[])),
             (&["curve", "mx-ergo", "0.5", "30"], curve(&[0.5, 30.0])),

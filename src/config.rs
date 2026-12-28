@@ -394,23 +394,14 @@ impl DeviceConfig {
     /// value when it has one: a key of the curve has none under another mode.
     pub fn entries(&self) -> [(&'static str, Option<Value>); 19] {
         let (pointer, scroll) = (&self.pointer, &self.scroll);
-        let (mode, accel, offset, cap, step, points) = match &pointer.curve {
-            Curve::Identity => (None, None, None, None, None, None),
-            Curve::Linear { accel, offset, cap } => (
-                Some("linear"),
-                Some(*accel),
-                Some(*offset),
-                *cap,
-                None,
-                None,
-            ),
-            Curve::Lut { step, points } => {
-                (Some("lut"), None, None, None, Some(*step), Some(points))
-            }
+        let (accel, offset, cap, step, points) = match &pointer.curve {
+            Curve::Identity => (None, None, None, None, None),
+            Curve::Linear { accel, offset, cap } => (Some(*accel), Some(*offset), *cap, None, None),
+            Curve::Lut { step, points } => (None, None, None, Some(*step), Some(points)),
         };
         let points = points.map(|points| points.iter().copied().map(Value::Float).collect());
         [
-            ("pointer.mode", mode.map(Value::from)),
+            ("pointer.mode", pointer.curve.mode().map(Value::from)),
             ("pointer.sens", Some(pointer.sens.into())),
             ("pointer.sens_x", Some(pointer.sens_x.into())),
             ("pointer.sens_y", Some(pointer.sens_y.into())),
@@ -477,14 +468,26 @@ pub fn file_text(file: &Table) -> String {
     toml::to_string(file).expect("tables of numbers, strings and arrays of numbers")
 }
 
+/// Whose file is read, which says how far its path and its text are trusted.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Source {
+    /// A settings file, which is a link by design: NixOS links /etc into the store.
+    Configured,
+    /// An override, which the members of a group place: no link is followed, and no
+    /// inline table is read.
+    Override,
+}
+
 /// Reads a TOML file without trusting what is at the path: a FIFO would block for ever,
-/// and a device such as /dev/zero never ends. `follow` is for the files that are links by
-/// design (NixOS links /etc into the store), and not for those others can place.
-pub fn read(path: &Path, follow: bool) -> io::Result<Table> {
-    let flags = libc::O_NONBLOCK | if follow { 0 } else { libc::O_NOFOLLOW };
+/// and a device such as /dev/zero never ends.
+pub fn read(path: &Path, source: Source) -> io::Result<Table> {
+    let nofollow = match source {
+        Source::Configured => 0,
+        Source::Override => libc::O_NOFOLLOW,
+    };
     let file = fs::OpenOptions::new()
         .read(true)
-        .custom_flags(flags)
+        .custom_flags(libc::O_NONBLOCK | nofollow)
         .open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("not a regular file"));
@@ -499,7 +502,7 @@ pub fn read(path: &Path, follow: bool) -> io::Result<Table> {
     // Inline tables nest past the limit of the parser, which holds for them and for a
     // dotted key each but not for the two together, until the stack is used up. Nothing
     // that a temporary change may set needs one.
-    if !follow && text.contains('{') {
+    if source == Source::Override && text.contains('{') {
         return Err(io::Error::other("`{` is not allowed in temporary changes"));
     }
     text.parse().map_err(io::Error::other)
@@ -514,7 +517,7 @@ pub fn plain(why: &str) -> String {
 }
 
 pub fn read_settings(path: &Path) -> Result<DeviceConfig, String> {
-    read(path, true)
+    read(path, Source::Configured)
         .map_err(|e| e.to_string())
         .and_then(|table| DeviceConfig::from_table(&table))
         .map_err(|e| format!("{}: {}", path.display(), plain(&e)))
@@ -744,6 +747,7 @@ mod tests {
 
     #[test]
     fn only_a_small_regular_file_is_read() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let dir = std::env::temp_dir().join(format!("agogica-read-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let at = |name: &str| dir.join(name);
@@ -758,18 +762,19 @@ mod tests {
         fs::write(at("inline"), "[pointer]\nsens = { a = 1 }\n").unwrap();
         let fifo = std::ffi::CString::new(at("fifo").to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let placed = |name: &str| read(&at(name), Source::Override);
         let results = [
-            read(&at("good"), false).is_ok(),
-            read(&at("link"), true).is_ok(),
-            read(&at("link"), false).is_err(),
+            placed("good").is_ok(),
+            read(&at("link"), Source::Configured).is_ok(),
+            placed("link").is_err(),
             // Without O_NONBLOCK this one would never return.
-            read(&at("fifo"), false).is_err(),
-            read(&at("huge"), false).is_err(),
-            read(&dir, false).is_err(),
-            read(&at("none"), false).is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
+            placed("fifo").is_err(),
+            placed("huge").is_err(),
+            read(&dir, Source::Override).is_err(),
+            placed("none").is_err_and(|e| e.kind() == io::ErrorKind::NotFound),
             // An inline table only where others cannot place the file.
-            read(&at("inline"), true).is_ok(),
-            read(&at("inline"), false).is_err(),
+            read(&at("inline"), Source::Configured).is_ok(),
+            placed("inline").is_err(),
         ];
         fs::remove_dir_all(&dir).unwrap();
         assert_eq!(results, [true; 9]);

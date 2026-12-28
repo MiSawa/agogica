@@ -16,6 +16,15 @@ pub enum Curve {
 }
 
 impl Curve {
+    /// The `mode` of `[pointer]` that names it, none for the identity.
+    pub fn mode(&self) -> Option<&'static str> {
+        match self {
+            Curve::Identity => None,
+            Curve::Linear { .. } => Some("linear"),
+            Curve::Lut { .. } => Some("lut"),
+        }
+    }
+
     /// The output speed for the input speed `v`, both in counts/ms.
     pub fn output_speed(&self, v: f64) -> f64 {
         match self {

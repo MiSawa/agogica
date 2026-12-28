@@ -54,7 +54,7 @@ struct Hold {
     /// The path of the motion since the press, in notches.
     travelled: f64,
     /// False once events were lost during the hold, after which it does not tap.
-    whole: bool,
+    may_tap: bool,
 }
 
 /// What becomes of the keys on their way to the clone, and which mode they put in force.
@@ -133,7 +133,7 @@ impl Keys {
                 mode,
                 since_us: t_us,
                 travelled: 0.0,
-                whole: true,
+                may_tap: true,
             }),
             (Binding::Hold { tap, tap_ms, .. }, 0) => {
                 let Some(i) = self.holds.iter().position(|hold| hold.key == key) else {
@@ -141,7 +141,7 @@ impl Keys {
                 };
                 let hold = self.holds.remove(i);
                 let quick = t_us.saturating_sub(hold.since_us) <= u64::from(tap_ms) * 1000;
-                if let Some(tap) = tap.filter(|_| quick && hold.whole && hold.travelled < 1.0) {
+                if let Some(tap) = tap.filter(|_| quick && hold.may_tap && hold.travelled < 1.0) {
                     self.tapped.insert(tap);
                 }
             }
@@ -164,7 +164,7 @@ impl Keys {
     /// taps no more: whether it was let go and pressed again in between is unknown.
     pub fn sync(&mut self, now: &AttributeSetRef<KeyCode>, t_us: u64, out: &mut Vec<InputEvent>) {
         for hold in &mut self.holds {
-            hold.whole = false;
+            hold.may_tap = false;
         }
         let differs = |key: &KeyCode| now.contains(*key) != self.down.contains(*key);
         let either = self.down.iter().chain(now.iter());
