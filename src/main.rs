@@ -1,4 +1,5 @@
 mod config;
+mod core;
 mod curve;
 mod daemon;
 mod keys;
