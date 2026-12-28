@@ -283,15 +283,16 @@ impl Scroll {
                 continue;
             }
             self.rest[i] += moved;
-            // What is sent is what is taken off, also when the motion is more than an
-            // event can carry, so that the rest stays a number.
-            let units = self.rest[i].trunc().clamp(i32::MIN as f64, i32::MAX as f64);
-            self.rest[i] -= units;
-            self.in_notch[i] += units as i64;
+            // All of it is taken off: what is more than an event can carry is dropped, and
+            // not sent again with every frame after.
+            let whole = self.rest[i].trunc();
+            self.rest[i] -= whole;
+            let units = whole.clamp(i32::MIN as f64, i32::MAX as f64) as i32;
+            self.in_notch[i] += i64::from(units);
             let notches = self.in_notch[i] / i64::from(NOTCH);
             self.in_notch[i] -= notches * i64::from(NOTCH);
             let (low, high) = WHEELS[i];
-            for (axis, value) in [(high, units as i32), (low, notches as i32)] {
+            for (axis, value) in [(high, units), (low, notches as i32)] {
                 if value != 0 {
                     out.push(InputEvent::new(EventType::RELATIVE.0, axis.0, value));
                 }
@@ -460,6 +461,24 @@ mod tests {
         let mut s = Scroll::default();
         assert!(frame(&mut s, 1e6, Mode::Scroll, 0, (1.0, 1.0)).is_empty());
         assert_eq!(s.rest, [0.00012, -0.00012]);
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn what_an_event_cannot_carry_is_dropped_and_not_sent_later() {
+        let huge = f64::from(i32::MAX) * 1e12;
+        let mut s = Scroll::default();
+        assert_eq!(
+            frame(&mut s, 0.01, Mode::Scroll, 0, (huge, 0.0)),
+            [(X_HI, i32::MAX), (X, i32::MAX / 120)]
+        );
+        assert_eq!(s.rest, [0.0, 0.0]);
+        // A count is 12000 units, on top of the 7 that the most of an event left in a notch.
+        assert_eq!(
+            frame(&mut s, 0.01, Mode::Scroll, 10, (1.0, 0.0)),
+            [(X_HI, 12000), (X, 100)]
+        );
+        assert_eq!(s.in_notch, [7, 0]);
     }
 
     /// A snap mode that gets a frame every 10 ms. Its window is 16 counts, so that the
