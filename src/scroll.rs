@@ -153,8 +153,8 @@ enum Sent {
 }
 
 /// What a snap mode knows of the direction of the motion since it started, in quanta. A
-/// reload of the settings resets it with the rest of `Scroll`: a quantum may then be
-/// another length.
+/// reload of the settings resets it with all of `Scroll` but what was sent of a notch: a
+/// quantum may then be another length.
 #[derive(Debug)]
 struct Snap {
     sent: Sent,

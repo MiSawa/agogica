@@ -171,8 +171,9 @@ impl Core {
     /// device's: nothing changes unless what a frame needs of them has. When it has,
     /// everything that was worked out under the old ones resets: the remainder of the
     /// motion, the time of the last frame, and what scrolling keeps, as when a mode is
-    /// entered. The keys stay, and with them the active mode: the bindings are those of
-    /// the start, and `Keys` follows which keys of the device are down.
+    /// entered. What was sent of a notch stays: the clone has sent it, and its unit
+    /// depends on no setting. The keys stay, and with them the active mode: the bindings
+    /// are those of the start, and `Keys` follows which keys of the device are down.
     pub fn reload(&mut self, settings: &DeviceConfig) {
         let next = Live::from(settings);
         if next != self.live {
