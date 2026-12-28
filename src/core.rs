@@ -131,9 +131,13 @@ impl Core {
                 read.truncate(at);
             }
             let events = &mut self.pending[node];
+            // The latest time so far, so that the sort leaves the frames of a node in
+            // their order when its times go back, as those of a uinput device may.
+            let mut t_us = 0;
             for ev in read {
                 if is_sync(&ev, SynchronizationCode::SYN_REPORT) {
-                    frames.push((time_us(&ev), node == POINTER, std::mem::take(events)));
+                    t_us = t_us.max(time_us(&ev));
+                    frames.push((t_us, node == POINTER, std::mem::take(events)));
                 } else if ev.event_type() == EventType::KEY
                     || (node == POINTER && ev.event_type() != EventType::SYNCHRONIZATION)
                 {
@@ -142,7 +146,6 @@ impl Core {
                 }
             }
         }
-        // The sort keeps the frames of a node in their order.
         frames.sort_by_key(|frame| (frame.0, frame.1));
         let mut out: Vec<Vec<InputEvent>> = Vec::new();
         for (t_us, _, events) in frames {
@@ -672,6 +675,16 @@ mod tests {
             feed_round(&mut core, [moved, key(20, 0)], &[]),
             [[(HOME, 1)], [(HOME, 0)], [(Y, 8)]]
         );
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn the_frames_of_a_node_whose_times_go_back_count_in_their_order() {
+        let mut core = Core::default();
+        let keys = [(100, (A, 1)), (100, (SYN, 0)), (99, (A, 0)), (99, (SYN, 0))];
+        let keys = keys.map(|(t_ms, ev)| at(t_ms, ev)).to_vec();
+        let reads = [vec![], keys];
+        assert_eq!(feed_round(&mut core, reads, &[]), [[(A, 1)], [(A, 0)]]);
     }
 
     #[test]
