@@ -6,7 +6,7 @@ use crate::keys::{Binding, Bindings, Keys};
 use crate::pointer::{Accelerator, PointerTransform};
 use crate::scroll::{Mode, NOTCH, Scroll, ScrollTransform, WHEELS};
 use evdev::{
-    AttributeSet, AttributeSetRef, EventType, InputEvent, KeyCode, RelativeAxisCode,
+    AttributeSet, AttributeSetRef, EventSummary, EventType, InputEvent, KeyCode, RelativeAxisCode,
     SynchronizationCode,
 };
 use std::io;
@@ -115,40 +115,36 @@ impl Core {
         reads: [Vec<InputEvent>; 2],
         key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
     ) -> io::Result<Vec<Vec<InputEvent>>> {
-        let is_sync = |ev: &InputEvent, code: SynchronizationCode| {
-            ev.event_type() == EventType::SYNCHRONIZATION && ev.code() == code.0
-        };
-        // The time of the last drop, and the frames with their time and whether they are
-        // the pointer's.
         let mut dropped: Option<u64> = None;
         let mut frames = Vec::new();
-        for (node, mut read) in reads.into_iter().enumerate() {
-            let cut = read
-                .iter()
-                .position(|ev| is_sync(ev, SynchronizationCode::SYN_DROPPED));
-            if let Some(at) = cut {
-                dropped = dropped.max(Some(time_us(&read[at])));
-                read.truncate(at);
-            }
-            let events = &mut self.pending[node];
+        let [pointer, keyboard] = reads;
+        // The keyboard first, which the sort leaves first at one time.
+        for (node, read) in [(KEYBOARD, keyboard), (POINTER, pointer)] {
+            let waiting = &mut self.pending[node];
             // The latest time so far, so that the sort leaves the frames of a node in
             // their order when its times go back, as those of a uinput device may.
             let mut t_us = 0;
             for ev in read {
-                if is_sync(&ev, SynchronizationCode::SYN_REPORT) {
-                    t_us = t_us.max(time_us(&ev));
-                    frames.push((t_us, node == POINTER, std::mem::take(events)));
-                } else if ev.event_type() == EventType::KEY
-                    || (node == POINTER && ev.event_type() != EventType::SYNCHRONIZATION)
-                {
+                match ev.destructure() {
+                    EventSummary::Synchronization(_, SynchronizationCode::SYN_REPORT, _) => {
+                        t_us = t_us.max(time_us(&ev));
+                        frames.push((t_us, std::mem::take(waiting)));
+                    }
+                    EventSummary::Synchronization(_, SynchronizationCode::SYN_DROPPED, _) => {
+                        dropped = dropped.max(Some(time_us(&ev)));
+                        break;
+                    }
+                    EventSummary::Synchronization(..) => {}
+                    EventSummary::Key(..) => waiting.push(ev),
                     // Of the keyboard's events, only the keys have a clone to go to.
-                    events.push(ev);
+                    _ if node == POINTER => waiting.push(ev),
+                    _ => {}
                 }
             }
         }
-        frames.sort_by_key(|frame| (frame.0, frame.1));
+        frames.sort_by_key(|frame| frame.0);
         let mut out: Vec<Vec<InputEvent>> = Vec::new();
-        for (t_us, _, events) in frames {
+        for (t_us, events) in frames {
             out.extend(self.frame(live, t_us, events));
         }
         if let Some(t_us) = dropped {
@@ -195,12 +191,7 @@ impl Core {
     /// to the mode that is in force after them, or through the curve when none is, and
     /// comes after the rest, which passes as it is. Every event is made anew, so that
     /// none carries a time and the kernel stamps them all as it does the motion.
-    fn frame(
-        &mut self,
-        live: &Live,
-        t_us: u64,
-        events: Vec<InputEvent>,
-    ) -> [Vec<InputEvent>; 2] {
+    fn frame(&mut self, live: &Live, t_us: u64, events: Vec<InputEvent>) -> [Vec<InputEvent>; 2] {
         let (mut dx, mut dy) = (0i32, 0i32);
         let mut out = Vec::with_capacity(events.len() + 2);
         for ev in events {
