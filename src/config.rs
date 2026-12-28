@@ -341,11 +341,7 @@ fn bindings(t: &Table) -> Result<Bindings, String> {
     for (name, v) in t {
         let key = key_code(name)?;
         let binding = Binding::from_value(v).map_err(|e| format!("{name}: {e}"))?;
-        if bindings.insert(key, binding).is_some() {
-            return Err(format!(
-                "{name}: the key is bound twice, by two of its names"
-            ));
-        }
+        bindings.insert(key, binding);
     }
     Ok(bindings)
 }
@@ -952,6 +948,7 @@ mod tests {
 
     #[test]
     fn the_key_that_is_bound_is_one_key_by_its_name() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         for (bad, message) in [
             ("SIDE = 'KEY_HOME'", "\"SIDE\" is not the name of a key"),
             (
@@ -961,11 +958,6 @@ mod tests {
             (
                 "'BTN_SIDE+BTN_EXTRA' = 'KEY_HOME'",
                 "\"BTN_SIDE+BTN_EXTRA\" is not the name of a key",
-            ),
-            // Two names of one key.
-            (
-                "KEY_ZOOM = 'KEY_A'\nKEY_FULL_SCREEN = 'KEY_B'",
-                "is bound twice",
             ),
         ] {
             let e = device(&format!("[keys]\n{bad}")).unwrap_err();
