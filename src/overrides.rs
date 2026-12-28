@@ -2,8 +2,7 @@
 //! write, laid over the configured settings, and changed by `try` and `reset`.
 
 use crate::config::{
-    CURVE_KEYS, DeviceConfig, MAX_FILE_LEN, base_path, dotted, file_text, nest, plain, read,
-    read_settings,
+    CURVE_KEYS, DeviceConfig, MAX_FILE_LEN, base_path, file_text, nest, plain, read, read_settings,
 };
 use std::fs;
 use std::hash::{BuildHasher, Hasher, RandomState};
@@ -48,6 +47,19 @@ fn lay(under: &mut Table, mode: Option<&Value>, over: Table) {
         under.retain(|key, _| !of_curve(key));
     }
     under.extend(over);
+}
+
+/// The keys of some tables in one, each as `table.key`: the form in which the temporary
+/// changes are kept, and in which `try` and `reset` name a key.
+fn dotted<S: AsRef<str>>(parts: impl IntoIterator<Item = (S, Table)>) -> Table {
+    let mut flat = Table::new();
+    for (part, table) in parts {
+        let part = part.as_ref();
+        for (key, v) in table {
+            flat.insert(format!("{part}.{key}"), v);
+        }
+    }
+    flat
 }
 
 /// The changes that an override file holds: the keys of its `[pointer]` and `[scroll]`.

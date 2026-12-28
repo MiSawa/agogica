@@ -68,8 +68,8 @@ fn candidates(all: impl IntoIterator<Item = String>, prefix: &str) -> Candidates
 
 /// Each settings key as `try` and `reset` take it, with `end` after it.
 fn key_candidates(prefix: &str, end: &str) -> Candidates {
-    let keys = config::TUNABLE.iter().map(|key| format!("{key}{end}"));
-    candidates(keys, prefix)
+    let keys = config::DeviceConfig::DEFAULT.entries().into_iter();
+    candidates(keys.map(|(key, _)| format!("{key}{end}")), prefix)
 }
 
 fn device(dir: &'static Path) -> impl Parser<String> {
@@ -377,6 +377,7 @@ mod tests {
         assert!(last.trim_start().starts_with("daemon "), "{help}");
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn completion_offers_devices_and_settings_keys() {
         let dir = std::env::temp_dir().join(format!("agogica-test-{}", std::process::id()));
@@ -412,6 +413,8 @@ mod tests {
             offered(&["completions", ""]),
         ];
         std::fs::remove_dir_all(dir).unwrap();
+        let every = config::DeviceConfig::DEFAULT.entries();
+        let every: Vec<&str> = every.into_iter().map(|(key, _)| key).collect();
         let expected: [&[&str]; 10] = [
             &["--format", "--changed", "default", "mx-ergo"],
             &["mx-ergo"],
@@ -431,7 +434,7 @@ mod tests {
             ],
             &["pointer.sens_x", "pointer.sens_y"],
             &["scroll.idle_ms"],
-            &config::TUNABLE,
+            &every,
             &["toml", "nix"],
             &["zsh"],
         ];

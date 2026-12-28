@@ -1,4 +1,4 @@
-use crate::config::{self, DeviceConfig, TUNABLE};
+use crate::config::{self, DeviceConfig};
 use crate::overrides::Resolved;
 use crate::pointer::PointerConfig;
 use toml::{Table, Value};
@@ -39,7 +39,8 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
     let marked = |key: &str| r.changes.contains_key(key) || base.get(key) != now.get(key);
     let in_file = r.settings.non_default();
     let bound = now.keys().map(String::as_str);
-    let listed = TUNABLE.iter().copied();
+    let entries = r.settings.entries();
+    let listed = entries.iter().map(|(key, _)| *key);
     let keys = listed.chain(bound.filter(|key| key.starts_with("keys.")));
     let keys = keys.filter(|key| match format {
         _ if changed => marked(key),
@@ -98,18 +99,14 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
 
 /// What `try` changed, a line for each key.
 pub fn changes(old: &DeviceConfig, new: &DeviceConfig) -> String {
-    let (old, new) = (old.full(), new.full());
-    let differing = TUNABLE
-        .iter()
-        .filter(|key| old.get(**key) != new.get(**key));
-    let line = |key: &&str| {
-        format!(
-            "{key}  {} -> {}\n",
-            text(old.get(*key)),
-            text(new.get(*key))
-        )
-    };
-    differing.map(line).collect()
+    let mut out = String::new();
+    for ((key, old), (_, new)) in old.entries().into_iter().zip(new.entries()) {
+        if old != new {
+            let (old, new) = (text(old.as_ref()), text(new.as_ref()));
+            out.push_str(&format!("{key}  {old} -> {new}\n"));
+        }
+    }
+    out
 }
 
 /// What the settings make of the given speeds, or of a spread of them.

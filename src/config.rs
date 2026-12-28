@@ -26,29 +26,6 @@ const MAX_POINTS: usize = 1024;
 const MIN_SCROLL_STEP: f64 = 0.01;
 const MAX_IDLE_MS: i64 = 60_000;
 const MAX_TAP_MS: i64 = 10_000;
-/// Every key of `[pointer]` and `[scroll]` as `try` and `reset` take it, in the order they
-/// are shown.
-pub const TUNABLE: [&str; 19] = [
-    "pointer.mode",
-    "pointer.sens",
-    "pointer.sens_x",
-    "pointer.sens_y",
-    "pointer.calib",
-    "pointer.calib_x",
-    "pointer.calib_y",
-    "pointer.angle_x",
-    "pointer.angle_y",
-    "pointer.accel",
-    "pointer.offset",
-    "pointer.cap",
-    "pointer.step",
-    "pointer.points",
-    "scroll.step",
-    "scroll.window",
-    "scroll.snap_angle",
-    "scroll.release_angle",
-    "scroll.idle_ms",
-];
 /// The keys of `[pointer]` that belong to one mode.
 pub const CURVE_KEYS: [&str; 5] = ["accel", "offset", "cap", "step", "points"];
 
@@ -231,42 +208,37 @@ impl PointerConfig {
         })
     }
 
-    /// Every key that has a value.
-    pub fn full_table(&self) -> Table {
-        let mut t = Table::new();
-        for (key, x) in [
-            ("sens", self.sens),
-            ("sens_x", self.sens_x),
-            ("sens_y", self.sens_y),
-            ("calib", self.calib),
-            ("calib_x", self.calib_x),
-            ("calib_y", self.calib_y),
-            ("angle_x", self.angle_x),
-            ("angle_y", self.angle_y),
-        ] {
-            t.insert(key.into(), x.into());
-        }
-        let mut put = |key: &str, v: Value| t.insert(key.into(), v);
-        match &self.curve {
-            Curve::Identity => {}
+    /// Every key as `try` and `reset` take it, in the order they are shown, each with its
+    /// value when it has one: a key of the curve has none under another mode.
+    pub fn entries(&self) -> [(&'static str, Option<Value>); 14] {
+        let (mode, [accel, offset, cap, step], points) = match &self.curve {
+            Curve::Identity => (None, [None; 4], None),
             Curve::Linear { accel, offset, cap } => {
-                put("mode", "linear".into());
-                put("accel", (*accel).into());
-                put("offset", (*offset).into());
-                if let Some(c) = cap {
-                    put("cap", (*c).into());
-                }
+                let numbers = [Some(*accel), Some(*offset), *cap, None];
+                (Some("linear"), numbers, None)
             }
             Curve::Lut { step, points } => {
-                put("mode", "lut".into());
-                put("step", (*step).into());
-                put(
-                    "points",
-                    Value::Array(points.iter().map(|p| Value::Float(*p)).collect()),
-                );
+                let numbers = [None, None, None, Some(*step)];
+                (Some("lut"), numbers, Some(points))
             }
-        }
-        t
+        };
+        let points = points.map(|points| points.iter().copied().map(Value::Float).collect());
+        [
+            ("pointer.mode", mode.map(Value::from)),
+            ("pointer.sens", Some(self.sens.into())),
+            ("pointer.sens_x", Some(self.sens_x.into())),
+            ("pointer.sens_y", Some(self.sens_y.into())),
+            ("pointer.calib", Some(self.calib.into())),
+            ("pointer.calib_x", Some(self.calib_x.into())),
+            ("pointer.calib_y", Some(self.calib_y.into())),
+            ("pointer.angle_x", Some(self.angle_x.into())),
+            ("pointer.angle_y", Some(self.angle_y.into())),
+            ("pointer.accel", accel.map(Value::Float)),
+            ("pointer.offset", offset.map(Value::Float)),
+            ("pointer.cap", cap.map(Value::Float)),
+            ("pointer.step", step.map(Value::Float)),
+            ("pointer.points", points.map(Value::Array)),
+        ]
     }
 }
 
@@ -311,14 +283,15 @@ impl ScrollConfig {
         }
     }
 
-    pub fn full_table(&self) -> Table {
-        Table::from_iter([
-            ("step".to_string(), self.step.into()),
-            ("window".to_string(), self.window.into()),
-            ("snap_angle".to_string(), self.snap_angle.into()),
-            ("release_angle".to_string(), self.release_angle.into()),
-            ("idle_ms".to_string(), self.idle_ms.into()),
-        ])
+    /// As those of `[pointer]`. Each has a value.
+    pub fn entries(&self) -> [(&'static str, Option<Value>); 5] {
+        [
+            ("scroll.step", Some(self.step.into())),
+            ("scroll.window", Some(self.window.into())),
+            ("scroll.snap_angle", Some(self.snap_angle.into())),
+            ("scroll.release_angle", Some(self.release_angle.into())),
+            ("scroll.idle_ms", Some(self.idle_ms.into())),
+        ]
     }
 }
 
@@ -452,14 +425,19 @@ impl DeviceConfig {
         })
     }
 
+    /// Every key that `try` and `reset` take, in the order they are shown, each with its
+    /// value when it has one.
+    pub fn entries(&self) -> Vec<(&'static str, Option<Value>)> {
+        let (pointer, scroll) = (self.pointer.entries(), self.scroll.entries());
+        pointer.into_iter().chain(scroll).collect()
+    }
+
     /// Every key that has a value, each as `table.key`, and each binding as `keys.NAME`.
     pub fn full(&self) -> Table {
-        let binding = |(key, to): (&KeyCode, &Binding)| (format!("{key:?}"), to.to_value());
-        dotted([
-            ("pointer", self.pointer.full_table()),
-            ("scroll", self.scroll.full_table()),
-            ("keys", self.keys.iter().map(binding).collect()),
-        ])
+        let binding = |(key, to): (&KeyCode, &Binding)| (format!("keys.{key:?}"), to.to_value());
+        let set = self.entries().into_iter();
+        let set = set.filter_map(|(key, v)| Some((key.to_string(), v?)));
+        set.chain(self.keys.iter().map(binding)).collect()
     }
 
     /// As a settings file has them: without the keys that are at their default.
@@ -469,19 +447,6 @@ impl DeviceConfig {
         flat.retain(|key, v| defaults.get(key) != Some(&*v));
         flat
     }
-}
-
-/// The keys of some tables in one, each as `table.key`: the form in which the temporary
-/// changes are kept, and in which `try` and `reset` name a key.
-pub fn dotted<S: AsRef<str>>(parts: impl IntoIterator<Item = (S, Table)>) -> Table {
-    let mut flat = Table::new();
-    for (part, table) in parts {
-        let part = part.as_ref();
-        for (key, v) in table {
-            flat.insert(format!("{part}.{key}"), v);
-        }
-    }
-    flat
 }
 
 /// The tables of a file, from keys as `table.key`.
@@ -1013,26 +978,6 @@ BTN_TASK = { toggle = 'scroll_x' }
             written["keys"]["BTN_FORWARD"],
             Value::Table("hold = 'scroll'".parse().unwrap())
         );
-    }
-
-    #[test]
-    fn every_key_that_has_a_value_is_tunable_or_a_binding() {
-        let full = |pointer: &str| {
-            let file = format!("[pointer]\n{pointer}\n{KEYS_FILE}");
-            device(&file).unwrap().full()
-        };
-        let linear = full("mode = 'linear'\naccel = 1\noffset = 0\ncap = 2");
-        let lut = full("mode = 'lut'\nstep = 1\npoints = [0, 1]");
-        for key in linear.keys().chain(lut.keys()) {
-            assert!(
-                TUNABLE.contains(&key.as_str()) || key.starts_with("keys.BTN_"),
-                "{key}"
-            );
-        }
-        for key in TUNABLE {
-            assert!(linear.contains_key(key) || lut.contains_key(key), "{key}");
-        }
-        assert_eq!(linear.len(), 12 + 5 + 4);
     }
 
     #[test]
