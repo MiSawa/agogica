@@ -281,7 +281,10 @@ mod tests {
         assert_eq!((r.state(), &r.ignored), ("temporary changes", &None));
         assert_eq!(
             (keys(&r), &r.base),
-            (vec!["pointer.accel", "pointer.sens"], &DeviceConfig::example())
+            (
+                vec!["pointer.accel", "pointer.sens"],
+                &DeviceConfig::example()
+            )
         );
     }
 
@@ -397,7 +400,10 @@ mod tests {
         );
         let r = assign(&r, &args(&["pointer.mode=linear"])).unwrap();
         assert_eq!(keys(&r), ["pointer.mode", "pointer.sens_y"]);
-        assert_eq!(r.settings.pointer.curve, DeviceConfig::example().pointer.curve);
+        assert_eq!(
+            r.settings.pointer.curve,
+            DeviceConfig::example().pointer.curve
+        );
         assert!(assign(&configured(), &args(&["pointer.mode=lut"])).is_err());
     }
 
@@ -562,7 +568,11 @@ mod tests {
         ] {
             let r = with_override(bad);
             assert!(r.ignored.is_some(), "{bad}");
-            assert_eq!((&r.settings, keys(&r)), (&DeviceConfig::example(), vec![]), "{bad}");
+            assert_eq!(
+                (&r.settings, keys(&r)),
+                (&DeviceConfig::example(), vec![]),
+                "{bad}"
+            );
         }
     }
 

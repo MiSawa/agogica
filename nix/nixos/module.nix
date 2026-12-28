@@ -276,7 +276,9 @@ let
   instances =
     cfg.devices
     // lib.optionalAttrs (cfg.default != null) {
-      default = cfg.default // { grabKeyboard = false; };
+      default = cfg.default // {
+        grabKeyboard = false;
+      };
     };
 
   # An instance serves the nodes that udev links under its name and its id. Of the

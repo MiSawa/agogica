@@ -388,9 +388,14 @@ impl DeviceConfig {
         let (pointer, scroll) = (&self.pointer, &self.scroll);
         let (mode, accel, offset, cap, step, points) = match &pointer.curve {
             Curve::Identity => (None, None, None, None, None, None),
-            Curve::Linear { accel, offset, cap } => {
-                (Some("linear"), Some(*accel), Some(*offset), *cap, None, None)
-            }
+            Curve::Linear { accel, offset, cap } => (
+                Some("linear"),
+                Some(*accel),
+                Some(*offset),
+                *cap,
+                None,
+                None,
+            ),
             Curve::Lut { step, points } => {
                 (Some("lut"), None, None, None, Some(*step), Some(points))
             }
