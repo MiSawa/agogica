@@ -681,7 +681,6 @@ mod tests {
         }
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn table_round_trip() {
         for s in [

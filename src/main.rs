@@ -380,7 +380,6 @@ mod tests {
         assert!(last.trim_start().starts_with("daemon "), "{help}");
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn completion_offers_devices_and_settings_keys() {
         let dir = std::env::temp_dir().join(format!("agogica-test-{}", std::process::id()));

@@ -130,7 +130,6 @@ testers.runNixOSTest {
         return machine.succeed(f"{TOOLS} node '{name}'").strip()
 
 
-    # written without being run, 2026-12-28; remove this line once it has passed
     def instance_id(mouse):
         """What udev names the instance of the mouse by, once it has: its node, or its device when its keyboard is served with it."""
         found = f"udevadm info --query=property --property=AGOGICA_ID --value /dev/input/{node(mouse)}"
@@ -469,7 +468,6 @@ testers.runNixOSTest {
         assert moved("move 100 0") == [[12, 0]]
 
     with subtest("the keys of a device's keyboard go through the bindings, and a second reader of the grabbed keyboard sees nothing"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         fake(f"{FIFO}.3", COMBO, "12ab", "5679", uniq="02:00:00:00:00:01", kind="combo")
         keyboard = f"{COMBO} Keyboard"
@@ -504,7 +502,6 @@ testers.runNixOSTest {
         assert machine.succeed("cat /tmp/keys-node") == "ready\n"
 
     with subtest("the start of an instance without the link of its keyboard fails at once, and leaves it inactive"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         # No device has this address. The unit of a link that is not there would be waited for.
         absent = "agogica-with-keys:keyboard@mac02:00:00:00:00:09.service"
         status, _ = machine.execute(f"timeout 10 systemctl start {absent}")
@@ -527,7 +524,6 @@ testers.runNixOSTest {
         machine.wait_until_fails(f"systemctl is-active {late}", timeout=SOON)
 
     with subtest("a second device of the model is served on its own, and a key of one holds no mode for the other"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         clone = node("agogica with-keys")
         pid = main_pid(combo)
         since = cursor()
@@ -557,7 +553,6 @@ testers.runNixOSTest {
         assert moved("move 100 0", **keyed) == [[12, 0]]
 
     with subtest("a switch that takes grabKeyboard from a plugged device, and one that gives it back, serve the device under the other template"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         since = cursor()
         machine.succeed(f"{base}/specialisation/plain/bin/switch-to-configuration test")
         plain = served(since, "with-keys", keyed["phys"])

@@ -704,7 +704,6 @@ mod tests {
         assert_eq!(feed_round(&mut core, reads, &[]), [[(A, 1)], [(A, 0)]]);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_reload_starts_the_motion_afresh_and_leaves_the_held_mode() {
         let hold = Binding::Hold {
@@ -731,7 +730,6 @@ mod tests {
         assert_eq!(core.take_healed(), None);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_reload_of_the_same_settings_leaves_what_is_left_of_the_motion() {
         let mut core = bound();
@@ -770,7 +768,6 @@ mod tests {
         }
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn the_clone_of_the_pointer_has_the_keys_of_its_node_and_those_that_the_bindings_send() {
         let hold = Binding::Hold {
@@ -795,7 +792,6 @@ mod tests {
         assert_eq!(clone.keys.iter().collect::<Vec<_>>(), keys);
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn the_wheel_axes_come_with_a_mode_and_are_made_up_only_where_the_node_lacks_them() {
         let [x, y] = [RelativeAxisCode::REL_X, RelativeAxisCode::REL_Y];
@@ -830,7 +826,6 @@ mod tests {
         );
     }
 
-    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_frame_without_motion_leaves_the_time_that_the_next_speed_is_measured_over() {
         let live = Live::from(&DeviceConfig {
