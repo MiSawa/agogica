@@ -1,7 +1,8 @@
 use crate::curve::{Curve, PointerConfig};
 
-pub const MIN_DT_MS: f64 = 0.1;
-pub const MAX_DT_MS: f64 = 100.0;
+/// The time between two frames counts as no less and no more than this: 0.1 ms and 100 ms.
+const MIN_DT_US: u64 = 100;
+const MAX_DT_US: u64 = 100_000;
 
 /// What a frame needs of a `PointerConfig`, worked out once, so that a frame costs no sin or cos.
 #[derive(Debug, Clone, PartialEq)]
@@ -58,12 +59,12 @@ impl Accelerator {
         if dx == 0 && dy == 0 {
             return (0, 0);
         }
-        let dt = match self.last_us {
-            None => MAX_DT_MS,
-            Some(last) => (t_us.saturating_sub(last) as f64 / 1000.0).clamp(MIN_DT_MS, MAX_DT_MS),
+        let dt_us = match self.last_us {
+            None => MAX_DT_US,
+            Some(last) => t_us.saturating_sub(last).clamp(MIN_DT_US, MAX_DT_US),
         };
         self.last_us = Some(t_us);
-        let (x, y) = t.motion(dt, dx as f64, dy as f64);
+        let (x, y) = t.motion(dt_us as f64 / 1000.0, dx as f64, dy as f64);
         let exact = (x + self.carry.0, y + self.carry.1);
         let out = (exact.0.round(), exact.1.round());
         self.carry = (exact.0 - out.0, exact.1 - out.1);
