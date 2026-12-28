@@ -67,7 +67,9 @@ impl Accelerator {
         let (x, y) = t.motion(dt_us as f64 / 1000.0, dx as f64, dy as f64);
         let exact = (x + self.carry.0, y + self.carry.1);
         let out = (exact.0.round(), exact.1.round());
-        self.carry = (exact.0 - out.0, exact.1 - out.1);
+        // A remainder that is no number would make every frame after it none.
+        let kept = |rest: f64| if rest.is_finite() { rest } else { 0.0 };
+        self.carry = (kept(exact.0 - out.0), kept(exact.1 - out.1));
         (out.0 as i32, out.1 as i32)
     }
 }
@@ -108,6 +110,21 @@ mod tests {
             let (x, y) = a.frame(s, 10_000 + i * 10_000, d.0, d.1);
             (sum.0 + x, sum.1 + y)
         })
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn a_carry_that_is_no_number_is_gone_after_one_frame() {
+        let t = transform(FLAT);
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut a = Accelerator {
+                carry: (bad, bad),
+                ..Accelerator::default()
+            };
+            a.frame(&t, 1_000_000, 1, 1);
+            assert_eq!(a.carry, (0.0, 0.0), "{bad}");
+            assert_eq!(a.frame(&t, 1_010_000, 3, -4), (3, -4), "{bad}");
+        }
     }
 
     #[test]

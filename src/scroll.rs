@@ -296,6 +296,13 @@ impl Scroll {
                 }
             }
         }
+        // What is no number would stay none in every frame after it.
+        let snap = self.snap.as_ref().map(|snap| [snap.sums, snap.part]);
+        let [sums, part] = snap.unwrap_or_default();
+        let state = [self.rest, sums, part];
+        if !state.as_flattened().iter().all(|x| x.is_finite()) {
+            self.reset();
+        }
     }
 }
 
@@ -477,6 +484,30 @@ mod tests {
             [(X_HI, 12000), (X, 100)]
         );
         assert_eq!(s.in_notch, [7, 0]);
+    }
+
+    // written without being run, 2026-12-28; remove this line once it has passed
+    #[test]
+    fn a_state_that_is_no_number_starts_again_after_one_frame() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut s = Scroll {
+                rest: [bad, 0.0],
+                ..Scroll::default()
+            };
+            frame(&mut s, 16.0, Mode::Scroll, 0, (1.0, 1.0));
+            assert_eq!(
+                frame(&mut s, 16.0, Mode::Scroll, 10, (1.0, -1.0)),
+                [(X_HI, 7), (Y_HI, 7)],
+                "{bad}"
+            );
+            let mut run = Run::new(Mode::ScrollSnapY);
+            run.until(Sent::Free, (1.0, 0.0));
+            run.s.snap.as_mut().unwrap().sums = [bad; 2];
+            run.feed((1.0, 0.0));
+            // As when the mode is entered: on its axis.
+            assert_eq!(run.feed((1.0, 1.0)), [0, -8], "{bad}");
+            assert_eq!(run.sent(), Sent::Only(1), "{bad}");
+        }
     }
 
     /// A snap mode that gets a frame every 10 ms. Its window is 16 counts, so that the
