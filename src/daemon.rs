@@ -14,11 +14,6 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::os::unix::fs::OpenOptionsExt;
 
 const EVIOCSCLOCKID: libc::Ioctl = 0x4004_45a0;
-/// A node gives no more events than this in one round, so that one that refills as fast
-/// as it is read cannot keep the round from ending and its events from being fed. It is
-/// more than a node's kernel queue holds: the rest is read next round, and an unfinished
-/// frame waits in `Core`.
-const MAX_ROUND_EVENTS: usize = 1024;
 
 /// A line for the journal. Not `eprintln!`, which panics when stderr cannot be written:
 /// the device would be gone for a line that nobody reads.
@@ -95,10 +90,10 @@ impl<'a> Node<'a> {
         }
     }
 
-    /// Reads without waiting, and no more than `MAX_ROUND_EVENTS`.
+    /// Reads without waiting, until nothing is left.
     fn read(&mut self) -> Result<Vec<InputEvent>, Stop> {
         let mut events = Vec::new();
-        while events.len() < MAX_ROUND_EVENTS {
+        loop {
             // One read gives 32 events at most.
             match self.dev.fetch_events().map(|read| events.extend(read)) {
                 Ok(()) => {}
@@ -284,6 +279,8 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
     let mut healed = false;
     loop {
         let fds = nodes.iter().map(|node| node.dev.as_fd());
+        // EINTR is no failure: no signal is handled, but a process that was stopped and
+        // continued (SIGSTOP, SIGCONT) may get it from a call that waits.
         if let Err(e) = wait(fds.chain([inotify.as_fd()]))
             && e.kind() != io::ErrorKind::Interrupted
         {
