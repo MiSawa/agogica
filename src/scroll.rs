@@ -202,14 +202,10 @@ impl Snap {
         let travel = moved[0] + moved[1];
         let fade = (-travel / QUANTA_IN_WINDOW).exp();
         // The motion of the frame fades along its own length, as it would in frames of a
-        // quantum each, so that the sums do not depend on how a path is cut into frames.
-        // What lies s into the frame fades over the rest of it, and the mean of
-        // exp(-(travel - s) / window) for s from 0 to travel is this: 1 at no travel.
-        let kept = if travel > 0.0 {
-            QUANTA_IN_WINDOW * (1.0 - fade) / travel
-        } else {
-            1.0
-        };
+        // quantum each, so that the sums do not depend on how a path is cut into frames:
+        // this is the mean of the fade over the frame. The travel is whole quanta, and
+        // with none nothing is added.
+        let kept = QUANTA_IN_WINDOW * (1.0 - fade) / travel.max(1.0);
         self.sums = [0, 1].map(|i: usize| self.sums[i] * fade + moved[i] * kept);
         // A path that is longer than the count holds is as long as it holds.
         self.travel = self.travel.saturating_add(travel as u64);
@@ -299,7 +295,8 @@ impl Scroll {
         for (i, moved) in moved.into_iter().enumerate() {
             if !sent[i] {
                 // A snap mode holds the motion back, and what is old of it fades: when
-                // the axis is released, the motion that released it comes out.
+                // the axis is released, the motion that released it comes out. A frame is
+                // taken whole, so what comes out depends on the frame that releases.
                 if let Some(fade) = fade {
                     self.rest[i] = self.rest[i] * fade + moved;
                 }
