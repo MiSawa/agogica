@@ -1,7 +1,7 @@
 //! The daemon of one device: it opens and grabs the nodes, makes the clones, reads the
 //! events and the settings as they change, and writes what `core` makes of them.
 
-use crate::core::{Caps, Core, KEYBOARD, Live, POINTER, pointer_clone, route};
+use crate::core::{Caps, Core, KEYBOARD, POINTER, pointer_clone, route};
 use crate::overrides;
 use evdev::raw_stream::RawDevice;
 use evdev::uinput::VirtualDevice;
@@ -165,9 +165,8 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
     if let Some(why) = &current.ignored {
         log!("temporary changes ignored: {why}");
     }
-    let mut live = Live::from(&current.settings);
     // As they are at the start, also after a reload: the clone's keys are made for them.
-    let bindings = current.base.keys.clone();
+    let bindings = current.settings.keys.clone();
 
     // By node. RawDevice and not Device, which resyncs after SYN_DROPPED by itself and
     // hides it: the clone's keys could not be set right then.
@@ -226,7 +225,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         );
     }
     let has = pointer_clone(&bindings, &nodes[POINTER]);
-    let mut core = Core::new(bindings, &nodes[POINTER], &has);
+    let mut core = Core::new(&current.settings, &nodes[POINTER], &has);
     let clone = clone_of(&devs[POINTER], &format!("agogica {name}"), &has);
     let mut clones = vec![clone.map_err(|e| format!("uinput: {e}"))?];
     if let (Some(dev), Some(path)) = (devs.get(KEYBOARD), keyboard) {
@@ -270,7 +269,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                     if (&next.settings, next.state()) != (&current.settings, current.state()) {
                         log!("settings reloaded: {}", next.state());
                     }
-                    core.reload(&mut live, &next.settings);
+                    core.reload(&next.settings);
                     current = next;
                 }
                 Err(e) => log!("keeping the current settings: {e}"),
@@ -290,7 +289,7 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                 }
             }
         }
-        let frames = match core.feed(&live, reads, || key_state(&devs)) {
+        let frames = match core.feed(reads, || key_state(&devs)) {
             Ok(frames) => frames,
             Err(e) => return gone("key state", e),
         };

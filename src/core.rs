@@ -44,7 +44,7 @@ pub fn pointer_clone(bindings: &Bindings, node: &Caps) -> Caps {
 
 /// What a frame needs of the settings that a reload may change.
 #[derive(PartialEq)]
-pub struct Live {
+struct Live {
     pointer: PointerTransform,
     scroll: ScrollTransform,
 }
@@ -61,8 +61,8 @@ impl From<&DeviceConfig> for Live {
 /// What becomes of one device's events on their way to the clones. It holds no file and
 /// reads no clock, so that it can be tested: `daemon::run` reads and writes for it, and
 /// the time is that of the events. The keys of both nodes go through the same bindings.
-#[derive(Default)]
 pub struct Core {
+    live: Live,
     acc: Accelerator,
     keys: Keys,
     scroll: Scroll,
@@ -82,13 +82,19 @@ fn time_us(ev: &InputEvent) -> u64 {
 
 impl Core {
     /// The core of a device whose pointer has `node` and whose pointer's clone has `clone`.
-    pub fn new(bindings: Bindings, node: &Caps, clone: &Caps) -> Core {
+    /// The bindings stay those of these settings, also after a reload: the clone's keys
+    /// are made for them.
+    pub fn new(settings: &DeviceConfig, node: &Caps, clone: &Caps) -> Core {
         let only_clone = |axis| clone.axes.contains(axis) && !node.axes.contains(axis);
         let made_up = WHEELS.iter().filter(|(_, high)| only_clone(*high));
         Core {
-            keys: Keys::new(bindings),
+            live: Live::from(settings),
+            acc: Accelerator::default(),
+            keys: Keys::new(settings.keys.clone()),
+            scroll: Scroll::default(),
+            mode: None,
             add_hi_res: made_up.map(|(low, high)| (low.0, high.0)).collect(),
-            ..Core::default()
+            pending: Default::default(),
         }
     }
 
@@ -112,7 +118,6 @@ impl Core {
     /// away, of both nodes: a key event in one is older than the state.
     pub fn feed(
         &mut self,
-        live: &Live,
         reads: [Vec<InputEvent>; 2],
         key_state: impl Fn() -> io::Result<AttributeSet<KeyCode>>,
     ) -> io::Result<Vec<Vec<InputEvent>>> {
@@ -146,7 +151,7 @@ impl Core {
         frames.sort_by_key(|frame| frame.0);
         let mut out: Vec<Vec<InputEvent>> = Vec::new();
         for (t_us, events) in frames {
-            out.extend(self.frame(live, t_us, events));
+            out.extend(self.frame(t_us, events));
         }
         if let Some(t_us) = dropped {
             self.pending = Default::default();
@@ -166,10 +171,10 @@ impl Core {
     /// again for a change of any device's. The keys stay, as the bindings are those of the
     /// start and `Keys` follows which keys of the device are down, and with them the mode
     /// in force.
-    pub fn reload(&mut self, live: &mut Live, settings: &DeviceConfig) {
+    pub fn reload(&mut self, settings: &DeviceConfig) {
         let next = Live::from(settings);
-        if next != *live {
-            *live = next;
+        if next != self.live {
+            self.live = next;
             self.acc = Accelerator::default();
             self.scroll = Scroll::default();
         }
@@ -192,7 +197,7 @@ impl Core {
     /// to the mode that is in force after them, or through the curve when none is, and
     /// comes after the rest, which passes as it is. Every event is made anew, so that
     /// none carries a time and the kernel stamps them all as it does the motion.
-    fn frame(&mut self, live: &Live, t_us: u64, events: Vec<InputEvent>) -> [Vec<InputEvent>; 2] {
+    fn frame(&mut self, t_us: u64, events: Vec<InputEvent>) -> [Vec<InputEvent>; 2] {
         let (mut dx, mut dy) = (0i32, 0i32);
         let mut out = Vec::with_capacity(events.len() + 2);
         for ev in events {
@@ -225,7 +230,7 @@ impl Core {
             // start the time that the next speed is measured over, and that of being idle.
             _ if (dx, dy) == (0, 0) => {}
             None => {
-                let (ox, oy) = self.acc.frame(&live.pointer, t_us, dx, dy);
+                let (ox, oy) = self.acc.frame(&self.live.pointer, t_us, dx, dy);
                 for (code, value) in [(RelativeAxisCode::REL_X, ox), (RelativeAxisCode::REL_Y, oy)]
                 {
                     if value != 0 {
@@ -234,6 +239,7 @@ impl Core {
                 }
             }
             Some(mode) => {
+                let live = &self.live;
                 let (ux, uy) = live.pointer.calibrated(dx as f64, dy as f64);
                 self.keys.moved(live.scroll.notches(ux.hypot(uy)));
                 self.scroll
@@ -325,17 +331,27 @@ mod tests {
         }
     }
 
-    /// Feeds what one round read of each node to a core that doubles the motion of the
-    /// pointer.
+    fn caps(keys: &[KeyCode], axes: &[RelativeAxisCode]) -> Caps {
+        Caps {
+            keys: keys.iter().collect(),
+            axes: axes.iter().collect(),
+        }
+    }
+
+    /// A core with these bindings that doubles the motion of the pointer, whose clone has
+    /// no axis that its node lacks.
+    fn core_with(keys: Bindings) -> Core {
+        let settings = DeviceConfig { keys, ..double() };
+        Core::new(&settings, &caps(&[], &[]), &caps(&[], &[]))
+    }
+
+    /// Feeds what one round read of each node.
     fn feed_round(
         core: &mut Core,
         reads: [Vec<InputEvent>; 2],
         held: &[KeyCode],
     ) -> Vec<Vec<Event>> {
-        let double = Live::from(&double());
-        let frames = core
-            .feed(&double, reads, || Ok(held.iter().collect()))
-            .unwrap();
+        let frames = core.feed(reads, || Ok(held.iter().collect())).unwrap();
         let timeless = |ev: &InputEvent| {
             assert_eq!(
                 *ev,
@@ -352,7 +368,8 @@ mod tests {
 
     #[test]
     fn a_frame_passes_with_its_motion_curved_and_no_times() {
-        let mut core = Core::default();
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let mut core = core_with(Bindings::new());
         let frames = feed(
             &mut core,
             &[(X, 3), (LEFT, 1), (WHEEL, -1), (SYN, 0), (SYN, 0), (X, -1)],
@@ -365,7 +382,8 @@ mod tests {
 
     #[test]
     fn a_frame_split_over_two_reads_counts_once_whole() {
-        let mut core = Core::default();
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let mut core = core_with(Bindings::new());
         feed(&mut core, &[(LEFT, 1), (SYN, 0)], &[]);
         assert!(feed(&mut core, &[(X, 3), (LEFT, 0)], &[]).is_empty());
         assert_eq!(
@@ -377,8 +395,9 @@ mod tests {
 
     #[test]
     fn after_a_drop_the_clone_holds_the_keys_the_device_holds() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         // Released while events were lost, and what was already read is older than that.
-        let mut core = Core::default();
+        let mut core = core_with(Bindings::new());
         let read = [
             (LEFT, 1),
             (SYN, 0),
@@ -391,7 +410,7 @@ mod tests {
         ];
         assert_eq!(feed(&mut core, &read, &[]), [[(LEFT, 1)], [(LEFT, 0)]]);
         // The other way round, with a second key that did not change.
-        let mut core = Core::default();
+        let mut core = core_with(Bindings::new());
         feed(&mut core, &[(RIGHT, 1), (SYN, 0)], &[]);
         let read = [(DROPPED, 0), (LEFT, 1), (SYN, 0), (LEFT, 0), (SYN, 0)];
         assert_eq!(
@@ -414,7 +433,8 @@ mod tests {
 
     #[test]
     fn after_a_drop_the_rest_of_the_read_is_lost_and_the_next_read_counts() {
-        let mut core = Core::default();
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let mut core = core_with(Bindings::new());
         let read = [(DROPPED, 0), (X, 9), (LEFT, 1), (SYN, 0)];
         assert!(feed(&mut core, &read, &[]).is_empty());
         assert_eq!(
@@ -430,17 +450,15 @@ mod tests {
             tap: Some(KeyCode::BTN_MIDDLE),
             tap_ms: Binding::TAP_MS,
         };
-        Core {
-            keys: Keys::new(Bindings::from([
-                (KeyCode::BTN_RIGHT, Binding::Key(KeyCode::KEY_HOME)),
-                (KeyCode::BTN_MIDDLE, hold),
-            ])),
-            ..Core::default()
-        }
+        core_with(Bindings::from([
+            (KeyCode::BTN_RIGHT, Binding::Key(KeyCode::KEY_HOME)),
+            (KeyCode::BTN_MIDDLE, hold),
+        ]))
     }
 
     #[test]
     fn a_bound_key_comes_out_as_the_key_it_is_bound_to() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         let read = [
             (RIGHT, 1),
@@ -458,6 +476,7 @@ mod tests {
 
     #[test]
     fn a_held_mode_takes_the_calibrated_motion_from_the_pointer() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         // The key counts before the motion of its frame. 30 counts are two notches.
         let read = [
@@ -485,6 +504,7 @@ mod tests {
 
     #[test]
     fn a_tap_is_pressed_in_one_frame_and_released_in_the_next() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         let read = [(MIDDLE, 1), (SYN, 0), (MIDDLE, 0), (LEFT, 1), (SYN, 0)];
         assert_eq!(
@@ -501,10 +521,10 @@ mod tests {
 
     #[test]
     fn a_wheel_whose_high_resolution_only_the_clone_has_gets_it_added() {
-        let mut core = Core {
-            add_hi_res: vec![(WHEEL.1, WHEEL_HI.1)],
-            ..Core::default()
-        };
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let [wheel, wheel_hi] = [RelativeAxisCode(WHEEL.1), RelativeAxisCode(WHEEL_HI.1)];
+        let (node, clone) = (caps(&[], &[wheel]), caps(&[], &[wheel, wheel_hi]));
+        let mut core = Core::new(&double(), &node, &clone);
         let read = [(WHEEL, -2), (X, 1), (SYN, 0)];
         assert_eq!(
             feed(&mut core, &read, &[]),
@@ -513,26 +533,24 @@ mod tests {
         // A device that has the axis sends the event itself.
         let read = [(WHEEL, 1), (WHEEL_HI, 120), (SYN, 0)];
         assert_eq!(
-            feed(&mut Core::default(), &read, &[]),
+            feed(&mut core_with(Bindings::new()), &read, &[]),
             [[(WHEEL, 1), (WHEEL_HI, 120)]]
         );
     }
 
     #[test]
     fn what_is_left_of_the_motion_stays_while_the_mode_in_force_does() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = |mode| Binding::Hold {
             mode,
             tap: None,
             tap_ms: Binding::TAP_MS,
         };
-        let mut core = Core {
-            keys: Keys::new(Bindings::from([
-                (KeyCode::BTN_LEFT, hold(Mode::ScrollX)),
-                (KeyCode::BTN_RIGHT, hold(Mode::ScrollY)),
-                (KeyCode::BTN_MIDDLE, Binding::Toggle(Mode::ScrollY)),
-            ])),
-            ..Core::default()
-        };
+        let mut core = core_with(Bindings::from([
+            (KeyCode::BTN_LEFT, hold(Mode::ScrollX)),
+            (KeyCode::BTN_RIGHT, hold(Mode::ScrollY)),
+            (KeyCode::BTN_MIDDLE, Binding::Toggle(Mode::ScrollY)),
+        ]));
         // 14 counts and 1 make a notch.
         let a_notch = [vec![(WHEEL_HI, -112)], vec![(WHEEL_HI, -8), (WHEEL, -1)]];
         // LEFT is let go under RIGHT, which was pressed after it and stays in force.
@@ -554,6 +572,7 @@ mod tests {
 
     #[test]
     fn after_a_drop_the_keys_that_changed_go_through_the_bindings() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         let held = [KeyCode::BTN_RIGHT, KeyCode::BTN_MIDDLE];
         assert_eq!(
@@ -569,22 +588,21 @@ mod tests {
 
     #[test]
     fn of_the_events_of_the_keyboard_only_the_keys_go_on() {
-        let mut core = Core::default();
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let mut core = core_with(Bindings::new());
         let read = [(SCAN, 4), (A, 1), (SYN, 0)];
         assert_eq!(feed_node(&mut core, KEYBOARD, &read, &[]), [[(A, 1)]]);
     }
 
     #[test]
     fn a_key_of_the_keyboard_holds_a_mode_for_the_motion_of_the_pointer() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollY,
             tap: None,
             tap_ms: Binding::TAP_MS,
         };
-        let mut core = Core {
-            keys: Keys::new(Bindings::from([(KeyCode::KEY_F1, hold)])),
-            ..Core::default()
-        };
+        let mut core = core_with(Bindings::from([(KeyCode::KEY_F1, hold)]));
         assert!(feed_node(&mut core, KEYBOARD, &[(F1, 1), (SYN, 0)], &[]).is_empty());
         assert_eq!(
             feed(&mut core, &[(Y, 15), (SYN, 0)], &[]),
@@ -598,7 +616,8 @@ mod tests {
 
     #[test]
     fn after_a_drop_on_one_node_the_keys_of_the_other_are_as_it_holds_them() {
-        let mut core = Core::default();
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let mut core = core_with(Bindings::new());
         feed_node(&mut core, KEYBOARD, &[(A, 1), (SYN, 0)], &[]);
         feed(&mut core, &[(LEFT, 1), (SYN, 0)], &[]);
         // The state is that of both nodes: A is down on the keyboard, and stays.
@@ -632,15 +651,13 @@ mod tests {
 
     #[test]
     fn the_frames_of_two_nodes_count_in_the_order_of_their_times() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollY,
             tap: Some(KeyCode::KEY_HOME),
             tap_ms: Binding::TAP_MS,
         };
-        let mut core = Core {
-            keys: Keys::new(Bindings::from([(KeyCode::KEY_F1, hold)])),
-            ..Core::default()
-        };
+        let mut core = core_with(Bindings::from([(KeyCode::KEY_F1, hold)]));
         // Five frames of 4 counts down, a millisecond apart.
         let motion = |from: libc::suseconds_t| -> Vec<InputEvent> {
             let frame = |t_ms| [at(t_ms, (Y, 4)), at(t_ms, (SYN, 0))];
@@ -668,7 +685,8 @@ mod tests {
 
     #[test]
     fn the_frames_of_a_node_whose_times_go_back_count_in_their_order() {
-        let mut core = Core::default();
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let mut core = core_with(Bindings::new());
         let keys = [(100, (A, 1)), (100, (SYN, 0)), (99, (A, 0)), (99, (SYN, 0))];
         let keys = keys.map(|(t_ms, ev)| at(t_ms, ev)).to_vec();
         let reads = [vec![], keys];
@@ -677,7 +695,8 @@ mod tests {
 
     #[test]
     fn after_a_drop_the_frames_already_read_of_the_other_node_count() {
-        let mut core = Core::default();
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let mut core = core_with(Bindings::new());
         // The state that the drop reads is newer than the press and the release.
         let keys = [(50, (A, 1)), (50, (SYN, 0)), (55, (A, 0)), (55, (SYN, 0))];
         let keys = keys.map(|(t_ms, ev)| at(t_ms, ev)).to_vec();
@@ -687,14 +706,15 @@ mod tests {
 
     #[test]
     fn drops_on_both_nodes_in_one_round_set_the_keys_once() {
-        let mut core = Core::default();
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let mut core = core_with(Bindings::new());
         let asked = std::cell::Cell::new(0);
         let key_state = || -> io::Result<AttributeSet<KeyCode>> {
             asked.set(asked.get() + 1);
             Ok([KeyCode::KEY_A].iter().collect())
         };
         let reads = [vec![at(1, (DROPPED, 0))], vec![at(2, (DROPPED, 0))]];
-        let frames = core.feed(&Live::from(&double()), reads, key_state).unwrap();
+        let frames = core.feed(reads, key_state).unwrap();
         let frames: Vec<Event> = frames.concat().iter().map(plain).collect();
         assert_eq!(frames, [(A, 1)]);
         assert_eq!(asked.get(), 1);
@@ -702,20 +722,17 @@ mod tests {
 
     #[test]
     fn a_reload_starts_the_motion_afresh_and_leaves_the_held_mode() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollSnapY,
             tap: None,
             tap_ms: Binding::TAP_MS,
         };
-        let mut core = Core {
-            keys: Keys::new(Bindings::from([(KeyCode::BTN_MIDDLE, hold)])),
-            ..Core::default()
-        };
+        let mut core = core_with(Bindings::from([(KeyCode::BTN_MIDDLE, hold)]));
         // Sideways, which releases the axis, and then 8 units into a notch downwards.
         let read = [(MIDDLE, 1), (X, 40), (SYN, 0), (Y, 1), (SYN, 0)];
         assert_eq!(feed(&mut core, &read, &[]).len(), 2);
-        let mut live = Live::from(&double());
-        core.reload(&mut live, &DeviceConfig::DEFAULT);
+        core.reload(&DeviceConfig::DEFAULT);
         // As when the mode is entered: the motion sideways is held back, and a notch
         // downwards is 120 units from here.
         assert!(feed(&mut core, &[(X, 7), (SYN, 0)], &[]).is_empty());
@@ -728,11 +745,11 @@ mod tests {
 
     #[test]
     fn a_reload_of_the_same_settings_leaves_what_is_left_of_the_motion() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let mut core = bound();
         let read = [(MIDDLE, 1), (Y, 14), (SYN, 0)];
         assert_eq!(feed(&mut core, &read, &[]), [[(WHEEL_HI, -112)]]);
-        let mut live = Live::from(&double());
-        core.reload(&mut live, &double());
+        core.reload(&double());
         // The 8 units that were left to the notch.
         assert_eq!(
             feed(&mut core, &[(Y, 1), (SYN, 0)], &[]),
@@ -755,13 +772,6 @@ mod tests {
             keyboard.iter().map(plain).collect::<Vec<_>>(),
             [(A, 1), (F1, 2)]
         );
-    }
-
-    fn caps(keys: &[KeyCode], axes: &[RelativeAxisCode]) -> Caps {
-        Caps {
-            keys: keys.iter().collect(),
-            axes: axes.iter().collect(),
-        }
     }
 
     #[test]
@@ -790,15 +800,17 @@ mod tests {
 
     #[test]
     fn the_wheel_axes_come_with_a_mode_and_are_made_up_only_where_the_node_lacks_them() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let [x, y] = [RelativeAxisCode::REL_X, RelativeAxisCode::REL_Y];
         let [(hwheel, hwheel_hi), (wheel, wheel_hi)] = WHEELS;
         let scroll = || Bindings::from([(KeyCode::BTN_SIDE, Binding::Toggle(Mode::Scroll))]);
         // The axes of the clone of a pointer with these, and the wheels that are made up.
-        let made = |bindings: Bindings, axes: &[RelativeAxisCode]| {
+        let made = |keys: Bindings, axes: &[RelativeAxisCode]| {
+            let settings = DeviceConfig { keys, ..double() };
             let node = caps(&[], axes);
-            let clone = pointer_clone(&bindings, &node);
+            let clone = pointer_clone(&settings.keys, &node);
             let axes: Vec<RelativeAxisCode> = clone.axes.iter().collect();
-            (axes, Core::new(bindings, &node, &clone).add_hi_res)
+            (axes, Core::new(&settings, &node, &clone).add_hi_res)
         };
         // In the order of their codes.
         let all = vec![x, y, hwheel, wheel, wheel_hi, hwheel_hi];
@@ -824,15 +836,16 @@ mod tests {
 
     #[test]
     fn a_frame_without_motion_leaves_the_time_that_the_next_speed_is_measured_over() {
-        let live = Live::from(&DeviceConfig {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let settings = DeviceConfig {
             pointer: PointerConfig::example_trackball(),
             ..DeviceConfig::DEFAULT
-        });
-        let mut core = Core::default();
+        };
+        let mut core = Core::new(&settings, &caps(&[], &[]), &caps(&[], &[]));
         let mut frame = |t_ms, ev| {
             let reads = [vec![at(t_ms, ev), at(t_ms, (SYN, 0))], vec![]];
             let held = || Ok(AttributeSet::new());
-            let frames = core.feed(&live, reads, held).unwrap();
+            let frames = core.feed(reads, held).unwrap();
             frames.concat().iter().map(plain).collect::<Vec<Event>>()
         };
         assert!(frame(0, (X, 1)).is_empty());
