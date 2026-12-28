@@ -70,8 +70,7 @@ fn number(v: &Value, key: &str) -> Result<f64, String> {
         key,
         &format!("must be at most {MAX_NUMBER:e}"),
     )?;
-    // Not -0.0, which Nix cannot read back.
-    Ok(if x == 0.0 { 0.0 } else { x })
+    Ok(x)
 }
 
 /// Takes the number at `key` out of the table, so that what is left in the end is unknown.
