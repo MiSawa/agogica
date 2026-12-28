@@ -141,10 +141,11 @@ fn curve(t: &mut Table, mode: Option<&str>) -> Result<Curve, String> {
                 &format!("must be at least {MIN_STEP:e}"),
             )?;
             let points = match t.remove("points") {
-                Some(Value::Array(a)) => a
-                    .iter()
-                    .map(|p| number(p, "points"))
-                    .collect::<Result<Vec<f64>, String>>()?,
+                Some(Value::Array(a)) => {
+                    a.iter()
+                        .map(|p| number(p, "points"))
+                        .collect::<Result<Vec<f64>, String>>()?
+                }
                 Some(_) => return Err("points: expected an array".into()),
                 None => return Err("points: must be set for mode lut".into()),
             };
