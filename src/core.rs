@@ -277,6 +277,7 @@ mod tests {
     use crate::pointer::PointerConfig;
     use crate::scroll::ScrollConfig;
     use evdev::MiscCode;
+    use std::collections::BTreeSet;
     use std::io;
 
     const SYN: (EventType, u16) = (
@@ -676,11 +677,11 @@ mod tests {
     }
 
     /// An event of the kernel, with its time.
-    fn at(t_ms: libc::suseconds_t, ((ty, code), value): Event) -> InputEvent {
+    fn at_us(t_us: u64, ((ty, code), value): Event) -> InputEvent {
         InputEvent::from(libc::input_event {
             time: libc::timeval {
-                tv_sec: 0,
-                tv_usec: t_ms * 1000,
+                tv_sec: (t_us / 1_000_000) as libc::time_t,
+                tv_usec: (t_us % 1_000_000) as libc::suseconds_t,
             },
             type_: ty.0,
             code,
@@ -688,8 +689,120 @@ mod tests {
         })
     }
 
+    fn at(t_ms: u64, ev: Event) -> InputEvent {
+        at_us(t_ms * 1000, ev)
+    }
+
+    /// Random presses, repeats and releases of the keys of both nodes under random
+    /// bindings, with motion, frames that a round ends in the middle of, lost events and
+    /// times that go back. `shared` gives both nodes the same keys. It fails when the
+    /// clones get a press of a key that is down or a release of one that is not, or hold
+    /// a key down once the nodes hold none.
+    fn random_keys(seed: u64, shared: bool) {
+        let all = [
+            KeyCode::BTN_LEFT,
+            KeyCode::BTN_RIGHT,
+            KeyCode::BTN_MIDDLE,
+            KeyCode::KEY_A,
+            KeyCode::KEY_F1,
+            KeyCode::KEY_HOME,
+        ];
+        // The buttons are the pointer's and the rest the keyboard's, or all are of both.
+        let of_node = match shared {
+            true => [&all[..], &all[..]],
+            false => [&all[..3], &all[3..]],
+        };
+        let r = &mut crate::random(seed);
+        let mut below = |n: usize| (r() * n as f64) as usize;
+        let mut bindings = Bindings::new();
+        for &key in &all {
+            let (mode, to) = (Mode::ALL[below(6)], all[below(all.len())]);
+            let binding = match below(4) {
+                0 => Binding::Key(to),
+                1 => Binding::Hold {
+                    mode,
+                    tap: (below(4) > 0).then_some(to),
+                    tap_ms: [0, 200, 10_000][below(3)],
+                },
+                2 => Binding::Toggle(mode),
+                _ => continue,
+            };
+            bindings.insert(key, binding);
+        }
+        let mut core = core_with(bindings);
+        // The keys that each node holds down, what is not read yet of each, and the keys
+        // that the clones hold down.
+        let mut held: [BTreeSet<KeyCode>; 2] = Default::default();
+        let mut unread: [Vec<InputEvent>; 2] = Default::default();
+        let mut sent = BTreeSet::new();
+        // A round of reads, with the keys of the nodes as they are after all of it.
+        let mut round = |unread: &mut [Vec<InputEvent>; 2], held: &[BTreeSet<KeyCode>; 2]| {
+            let now: Vec<KeyCode> = held.iter().flatten().copied().collect();
+            let frames = feed_round(&mut core, std::mem::take(unread), &now);
+            for ((ty, code), value) in frames.concat() {
+                match value {
+                    _ if ty != EventType::KEY => {}
+                    1 => assert!(sent.insert(code), "seed {seed}: {code} pressed twice"),
+                    0 => assert!(sent.remove(&code), "seed {seed}: {code} released twice"),
+                    _ => {}
+                }
+            }
+        };
+        let mut t_us: u64 = 1_000_000;
+        for _ in 0..300 {
+            t_us = match below(20) {
+                0 => t_us.saturating_sub(below(500_000) as u64),
+                _ => t_us + below(50_000) as u64,
+            };
+            let node = below(2);
+            let key = of_node[node][below(of_node[node].len())];
+            // A key that is down is repeated or released.
+            let value = if held[node].insert(key) {
+                1
+            } else if below(3) == 0 {
+                2
+            } else {
+                held[node].remove(&key);
+                0
+            };
+            let event = |ev| at_us(t_us, ev);
+            unread[node].push(event(((EventType::KEY, key.0), value)));
+            if below(4) == 0 {
+                unread[node].push(event((Y, below(40) as i32 - 20)));
+            }
+            // One event of three leaves its frame for a later one to end.
+            if below(3) > 0 {
+                unread[node].push(event((SYN, 0)));
+            }
+            if below(25) == 0 {
+                let i = below(unread[node].len() + 1);
+                unread[node].insert(i, event((DROPPED, 0)));
+            }
+            if below(3) == 0 {
+                round(&mut unread, &held);
+            }
+        }
+        for (unread, held) in unread.iter_mut().zip(&mut held) {
+            let keys = std::mem::take(held).into_iter();
+            let releases = keys.map(|key| ((EventType::KEY, key.0), 0));
+            unread.extend(releases.chain([(SYN, 0)]).map(|ev| at_us(t_us, ev)));
+        }
+        round(&mut unread, &held);
+        assert!(sent.is_empty(), "seed {seed}: {sent:?} are down");
+    }
+
+    #[test]
+    fn random_keys_are_never_pressed_or_released_twice_and_none_stays_down() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        for seed in 0..20 {
+            random_keys(seed, false);
+            random_keys(seed, true);
+        }
+    }
+
     #[test]
     fn the_frames_of_two_nodes_count_in_the_order_of_their_times() {
+        // written without being run, 2026-12-28; remove this line once it has passed
         let hold = Binding::Hold {
             mode: Mode::ScrollY,
             tap: Some(KeyCode::KEY_HOME),
@@ -697,7 +810,7 @@ mod tests {
         };
         let mut core = core_with(Bindings::from([(KeyCode::KEY_F1, hold)]));
         // Five frames of 4 counts down, a millisecond apart.
-        let motion = |from: libc::suseconds_t| -> Vec<InputEvent> {
+        let motion = |from: u64| -> Vec<InputEvent> {
             let frame = |t_ms| [at(t_ms, (Y, 4)), at(t_ms, (SYN, 0))];
             (from..from + 5).flat_map(frame).collect()
         };

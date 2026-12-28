@@ -267,6 +267,19 @@ fn main() -> ExitCode {
     }
 }
 
+/// A stream of numbers in [0, 1) that is the same on every run, for the tests that try
+/// many inputs.
+#[cfg(test)]
+fn random(seed: u64) -> impl FnMut() -> f64 {
+    let mut state = seed;
+    move || {
+        state = state
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (state >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

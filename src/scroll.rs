@@ -487,6 +487,39 @@ mod tests {
     }
 
     #[test]
+    fn over_a_long_run_the_notches_stay_within_one_of_what_the_units_make_in_every_mode() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let c = config(17.3);
+        for mode in Mode::ALL {
+            let r = &mut crate::random(7);
+            let mut s = Scroll::default();
+            // Sideways, then up and down.
+            let (mut units, mut notches) = ([0i64; 2], [0i64; 2]);
+            // A frame every millisecond, in every direction, and mostly to the right and up.
+            for t_ms in 1..=5000 {
+                let u = (r() * 60.0 - 28.0, r() * 60.0 - 31.0);
+                for (axis, value) in send(&mut s, &c, mode, t_ms, u) {
+                    let value = i64::from(value);
+                    match axis {
+                        X_HI => units[0] += value,
+                        Y_HI => units[1] += value,
+                        X => notches[0] += value,
+                        _ => notches[1] += value,
+                    }
+                }
+            }
+            assert_ne!(units, [0, 0], "{mode:?}");
+            for (units, notches) in units.into_iter().zip(notches) {
+                let apart = units - notches * i64::from(NOTCH);
+                assert!(
+                    apart.abs() < i64::from(NOTCH),
+                    "{mode:?}: {units} {notches}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn extreme_steps_and_motions_leave_numbers() {
         // The most that a frame can carry: every count of an i32 at the largest calibration.
         let huge = f64::from(i32::MAX) * 1e12;

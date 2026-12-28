@@ -287,17 +287,6 @@ mod tests {
         assert_eq!(after_1ms(s(), (10, 0)), (0, 9));
     }
 
-    /// A stream of numbers in [0, 1) that is the same on every run.
-    fn random(seed: u64) -> impl FnMut() -> f64 {
-        let mut state = seed;
-        move || {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            (state >> 11) as f64 / (1u64 << 53) as f64
-        }
-    }
-
     #[test]
     fn with_equal_axis_factors_the_output_speed_is_sens_times_the_curve_in_every_direction() {
         let c = PointerConfig {
@@ -323,7 +312,7 @@ mod tests {
     fn a_device_with_nothing_configured_passes_its_counts_through() {
         let nothing = DeviceConfig::from_table(&toml::Table::new()).unwrap();
         let t = transform(nothing.pointer);
-        let r = &mut random(3);
+        let r = &mut crate::random(3);
         let mut frames: Vec<(i32, i32)> = (0..20_000)
             .map(|_| ((r() * 4001.0) as i32 - 2000, (r() * 4001.0) as i32 - 2000))
             .collect();

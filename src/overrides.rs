@@ -501,6 +501,58 @@ mod tests {
     }
 
     #[test]
+    fn random_tries_and_resets_end_at_the_configured_settings_once_every_change_is_reset() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let tries = [
+            "pointer.mode=linear",
+            "pointer.mode=lut",
+            "pointer.accel=1",
+            "pointer.offset=2",
+            "pointer.cap=3",
+            "pointer.step=2",
+            "pointer.points=[0,5]",
+            "pointer.sens=3",
+            "scroll.snap_angle=40",
+            "scroll.release_angle=44",
+            "scroll.release_angle=10",
+            "scroll.snap_angle=5",
+        ];
+        let bases = [
+            "",
+            "[pointer]\nmode='linear'\naccel=0.6\noffset=1.6\ncap=10",
+            "[pointer]\nmode='lut'\nstep=1\npoints=[0,1,3]",
+        ];
+        let r = &mut crate::random(5);
+        let mut below = |n: usize| (r() * n as f64) as usize;
+        for round in 0..300 {
+            let base = DeviceConfig::from_table(&bases[round % 3].parse().unwrap()).unwrap();
+            let mut current = resolved(base.clone(), Ok(Table::new()));
+            for _ in 0..8 {
+                let given = 1 + below(4);
+                let given: Vec<&str> = (0..given).map(|_| tries[below(tries.len())]).collect();
+                let next = if below(3) > 0 {
+                    assign(&current, &args(&given))
+                } else {
+                    let keys = given.iter().map(|a| a.split_once('=').unwrap().0);
+                    unassign(&current, &args(&keys.collect::<Vec<_>>()))
+                };
+                // One that is refused changes nothing.
+                current = next.unwrap_or(current);
+                // What `try` and `reset` write is read as what they made.
+                let file = override_text(&current.changes).parse().unwrap();
+                assert_eq!(resolved(base.clone(), Ok(file)), current, "{round}");
+            }
+            let all: Vec<String> = current.changes.keys().cloned().collect();
+            let back = unassign(&current, &all).unwrap();
+            assert_eq!(
+                (back.settings, back.changes),
+                (base, Table::new()),
+                "{round}"
+            );
+        }
+    }
+
+    #[test]
     fn try_rejects_bad_values() {
         for bad in [
             &["pointer.sens=nan"][..],
