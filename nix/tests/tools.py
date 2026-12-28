@@ -125,7 +125,8 @@ def collect(fifo, phys_name, out_name, commands):
     mark = os.getpid() % 127 + 1
     with open(fifo, "w") as f:
         for c in commands:
-            # The curve reads a frame that closely follows another as fast.
+            # Not a wait for the daemon: the time between two reports is what the curve
+            # reads the speed from, and a report that closely follows another is fast.
             time.sleep(0.3)
             f.write(c + "\n")
             f.flush()
