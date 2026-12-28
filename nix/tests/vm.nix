@@ -79,10 +79,11 @@ testers.runNixOSTest {
       users.users.bob.isNormalUser = true;
     };
 
-  # Nothing here waits for a length of time. What the daemon does is waited for in its
-  # journal, after a cursor taken before the cause; what the mouse sends, with a mark that
-  # `collect` sends after it (tools.py). Each subtest leaves the instance of the mouse
-  # running, on the base settings.
+  # Only `collect` waits for a length of time: 0.3 s before each command, so that the curve
+  # reads it as slow (tools.py). What the daemon does is waited for in its journal, after a
+  # cursor taken before the cause; what the mouse sends, with a mark that `collect` sends
+  # after it. Each subtest but the last, which destroys the mouse, leaves its instance
+  # running on the base settings.
   testScript = ''
     import json
     from datetime import timedelta
@@ -556,7 +557,7 @@ testers.runNixOSTest {
         since = cursor()
         machine.succeed(f"{base}/specialisation/plain/bin/switch-to-configuration test")
         plain = served(since, "with-keys", keyed["phys"])
-        # Its keys are bound to keys of the keyboard, which is not grabbed now.
+        # The keys that are bound are the keyboard's, which is not grabbed now.
         logged(since, plain, "no grabbed node has KEY_F1, KEY_F2, so what is bound to it can never fire")
         machine.wait_until_fails(f"systemctl is-active {combo}", timeout=SOON)
         assert moved("move 100 0", **keyed) == [[12, 0]]

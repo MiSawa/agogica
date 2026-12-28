@@ -71,8 +71,8 @@ fn caps_of(dev: &RawDevice) -> Caps {
     }
 }
 
-/// The clone of the pointer: the keys and the axes are those of `has`, and the rest is as
-/// the device has it.
+/// The clone of the pointer: it has the keys and the relative axes of `has`, and of the
+/// device its ids, its MSC codes and its properties. Nothing else of the device is copied.
 fn clone_of(dev: &RawDevice, name: &str, has: &Caps) -> io::Result<VirtualDevice> {
     let mut b = VirtualDevice::builder()?
         .name(name)

@@ -32,7 +32,8 @@ const MAX_TAP_MS: i64 = 10_000;
 pub const CURVE_KEYS: [&str; 5] = ["accel", "offset", "cap", "step", "points"];
 
 /// At most 61 characters: the name of the keyboard's clone, "agogica NAME keyboard", is the
-/// longest that is made of it, and uinput takes 78.
+/// longest that is made of it, and the evdev crate asserts that a clone's name has at most 78
+/// bytes.
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && !name.starts_with('-')

@@ -168,8 +168,8 @@ struct Snap {
 }
 
 impl Snap {
-    /// On `home` when the mode has one, as after a long way along it, so that the first
-    /// motion alone cannot release it.
+    /// Starts on `home`, when the mode has one, with a full window behind it, so that a
+    /// few stray counts do not release it.
     fn start(home: Option<usize>) -> Snap {
         let mut sums = [0.0; 2];
         if let Some(home) = home {

@@ -81,7 +81,7 @@ let
   pointerOption = lib.mkOption {
     type = pointerType;
     default = { };
-    description = "How motion moves the cursor. When unset, motion passes through unchanged. `agogica show <name> --format nix` prints the settings in force to paste here.";
+    description = "How motion moves the cursor. When unset, motion passes through unchanged. `agogica show <name> --format nix` prints the settings in force as an entry of `devices`, or as `default`, to paste into the configuration.";
   };
 
   whole =
@@ -189,7 +189,8 @@ let
     );
   };
 
-  # What a device has besides how it is matched.
+  # The settings, which `default` has too: what a device has besides how it is matched
+  # and `grabKeyboard`.
   settingsOptions = {
     pointer = pointerOption;
     scroll = scrollOption;
@@ -449,7 +450,7 @@ in
       lib.mapAttrsToList (name: _: {
         # agogica refuses other names, and the instance would fail on every start. 61
         # characters are what leaves the name of the keyboard's clone, "agogica <name>
-        # keyboard", within the 78 that uinput takes.
+        # keyboard", within the 78 bytes that the evdev crate asserts of a clone's name.
         assertion = builtins.match "[A-Za-z0-9_][A-Za-z0-9_-]{0,60}" name != null;
         message = "services.agogica.devices.${name}: the name may only have letters, digits, - and _, may not start with -, and may not be longer than 61 characters.";
       }) cfg.devices

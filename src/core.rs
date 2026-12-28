@@ -96,15 +96,16 @@ impl Core {
     /// clones, each without its SYN_REPORT. `key_state` reads which keys the nodes hold
     /// down.
     ///
-    /// The frames count in the order of their times, which both nodes take from one
-    /// clock, and at one time those of the keyboard first: a key counts after the motion
-    /// that came before it, whichever node was read first, and before the motion of its
-    /// own time, as it does before the motion of its own frame.
+    /// The frames of one round count in the order of their times, which both nodes take
+    /// from one clock, and at one time those of the keyboard first: a key counts after the
+    /// motion that came before it, whichever node was read first, and before the motion
+    /// of its own time, as it does before the motion of its own frame. The order holds
+    /// only among what one round read: a frame of a later round counts after them.
     ///
     /// A frame that a read ends in the middle of waits for its SYN_REPORT.
     ///
-    /// SYN_DROPPED says that the kernel threw events away. The rest of that read is
-    /// thrown away too, and the keys are set by the state that is read after every frame
+    /// SYN_DROPPED says that the kernel threw events away. The rest of that node's round
+    /// is thrown away too, and the keys are set by the state that is read after every frame
     /// of this round has counted, which is newer than all of them: reading it also
     /// removes the key events that the kernel still has queued. The keys that changed
     /// unseen go through the bindings as the others do. The frames that wait are thrown
@@ -204,8 +205,9 @@ impl Core {
                 dy = dy.saturating_add(value);
             } else {
                 out.push(InputEvent::new(ty.0, code, value));
-                // libinput makes up no high-resolution event for the wheel of a virtual
-                // device that has the high-resolution axis, as the clone then has.
+                // libinput makes up the high-resolution event of a click only until the
+                // device has sent one, as the clone does when a mode scrolls: after that a
+                // click without it would scroll nothing.
                 let is_low = |(low, _): &&(u16, u16)| ty == EventType::RELATIVE && *low == code;
                 if let Some((_, high)) = self.add_hi_res.iter().find(is_low) {
                     out.push(InputEvent::new(ty.0, *high, value.saturating_mul(NOTCH)));

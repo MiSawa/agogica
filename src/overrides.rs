@@ -92,8 +92,8 @@ impl Resolved {
 }
 
 /// `file` is the override, `None` when there is none. One that cannot be read, or that
-/// does not give valid settings over this base, is passed over as a whole, so that the
-/// settings in force are either the configured ones or what a `try` accepted.
+/// does not give valid settings over this base, is ignored whole and never applied in
+/// part.
 fn resolved(base: DeviceConfig, file: Result<Option<Table>, String>) -> Resolved {
     let loaded =
         file.and_then(|file| Resolved::new(base.clone(), changes_of(file.unwrap_or_default())?));

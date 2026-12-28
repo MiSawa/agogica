@@ -21,7 +21,7 @@ fn text(v: Option<&Value>) -> String {
 
 fn nix(v: &Value) -> String {
     match v {
-        // Nix has no float without a point, and none with an exponent.
+        // With the point, so that a whole number stays a float in Nix.
         Value::Float(f) if f.fract() == 0.0 => format!("{f:.1}"),
         Value::Float(f) => format!("{f}"),
         Value::Array(a) => format!("[ {} ]", a.iter().map(nix).collect::<Vec<_>>().join(" ")),
@@ -99,7 +99,7 @@ pub fn show(name: &str, r: &Resolved, format: Option<Format>, changed: bool) -> 
     }
 }
 
-/// What `try` changed, a line for each key.
+/// What `try` or `reset` changed, a line for each key.
 pub fn changes(old: &DeviceConfig, new: &DeviceConfig) -> String {
     let mut out = String::new();
     for ((key, old), (_, new)) in old.entries().into_iter().zip(new.entries()) {

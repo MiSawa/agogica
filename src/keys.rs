@@ -53,7 +53,7 @@ struct Hold {
     since_us: u64,
     /// The path of the motion since the press, in notches.
     travelled: f64,
-    /// Whether it was seen from its press on, without which it does not tap.
+    /// False once events were lost during the hold, after which it does not tap.
     whole: bool,
 }
 
