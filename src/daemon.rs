@@ -96,7 +96,7 @@ impl<'a> Node<'a> {
             Some(libc::EBUSY) => Stop::Failed(format!(
                 "{path}: another program has grabbed the device; the service tries again until it is free"
             )),
-            _ => Stop::Failed(format!("{what} {path}: {e}")),
+            _ => Stop::Failed(format!("{path}: {what}: {e}")),
         }
     }
 
@@ -119,7 +119,7 @@ fn key_state(nodes: &[Node<'_>]) -> Result<AttributeSet<KeyCode>, Stop> {
     let mut held = AttributeSet::new();
     for node in nodes {
         let keys = node.dev.get_key_state();
-        for key in keys.map_err(|e| node.stop("key state of", e))?.iter() {
+        for key in keys.map_err(|e| node.stop("key state", e))?.iter() {
             held.insert(key);
         }
     }
