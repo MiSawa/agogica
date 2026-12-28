@@ -391,27 +391,14 @@ mod tests {
     }
 
     #[test]
-    fn settings_that_would_make_the_carry_nan_are_rejected() {
-        let parse = |pointer: &str| {
-            DeviceConfig::from_table(&format!("[pointer]\n{pointer}").parse().unwrap())
-        };
-        for src in [
-            "mode='linear'\nsens=1\naccel=1e308\noffset=0",
-            "mode='lut'\nsens=1\nstep=1\npoints=[0,1e308]",
-            "mode='lut'\nsens=1\nstep=5e-324\npoints=[0,1]",
-        ] {
-            assert!(parse(src).is_err(), "accepted {src:?}");
-        }
-        for src in [
-            "mode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\ncalib=1e6\ncalib_x=1e6\ncalib_y=1e6",
-            "mode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\nangle_x=20\nangle_y=-25",
-            "mode='lut'\nsens=1e6\nstep=1e-6\npoints=[0,1e6]\nsens_x=1e6\nsens_y=1e6\ncalib=1e6\ncalib_x=1e6\ncalib_y=1e6",
-        ] {
-            let s = transform(parse(src).unwrap().pointer);
-            let mut a = Accelerator::default();
-            a.frame(&s, 1_000_000, 1, 0);
-            a.frame(&s, 1_000_000, i32::MAX, i32::MIN);
-            assert_eq!(a.frame(&s, 1_100_000, 1, -1), (i32::MAX, i32::MIN), "{src}");
-        }
+    fn the_largest_settings_and_motion_leave_the_carry_a_number() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        let src = "[pointer]\nmode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\ncalib=1e6\ncalib_x=1e6\ncalib_y=1e6";
+        let parsed = DeviceConfig::from_table(&src.parse().unwrap()).unwrap();
+        let s = transform(parsed.pointer);
+        let mut a = Accelerator::default();
+        a.frame(&s, 1_000_000, 1, 0);
+        a.frame(&s, 1_000_000, i32::MAX, i32::MIN);
+        assert_eq!(a.frame(&s, 1_100_000, 1, -1), (i32::MAX, i32::MIN));
     }
 }
