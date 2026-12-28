@@ -19,6 +19,11 @@ const EVIOCSCLOCKID: libc::Ioctl = 0x4004_45a0;
 /// changes that come in that time are read as one, also those of a program that writes
 /// them without end.
 const RELOAD_INTERVAL: Duration = Duration::from_millis(100);
+/// A node gives no more events than this in one round, so that one that refills as fast
+/// as it is read cannot keep the round from ending and its events from being fed. It is
+/// more than a node's kernel queue holds: the rest is read next round, and an unfinished
+/// frame waits in `Core`.
+const MAX_ROUND_EVENTS: usize = 1024;
 
 /// A line for the journal. Not `eprintln!`, which panics when stderr cannot be written:
 /// the device would be gone for a line that nobody reads.
@@ -272,11 +277,12 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
             }
         }
         // Both nodes are read before an event of either counts, as the events count in the
-        // order of their times, and each until it has no more: a read gives 32 events at
-        // most, and what it left behind may be older than what the other node gave.
+        // order of their times, and each until it has no more or has given
+        // `MAX_ROUND_EVENTS`: a read gives 32 events at most, and what it left behind may
+        // be older than what the other node gave.
         let mut reads: [Vec<InputEvent>; 2] = Default::default();
         for (node, dev) in devs.iter_mut().enumerate() {
-            loop {
+            while reads[node].len() < MAX_ROUND_EVENTS {
                 match dev.fetch_events() {
                     Ok(events) => reads[node].extend(events),
                     Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
