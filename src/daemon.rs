@@ -13,9 +13,12 @@ use std::ffi::CString;
 use std::fmt;
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const EVIOCSCLOCKID: libc::Ioctl = 0x4004_45a0;
+/// The settings are read again no sooner than this after they were last read: changes
+/// that come faster, as from a program that writes them without end, are read as one.
+const RELOAD_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The nodes of a device, in the order they are held in: the one with the motion, which
 /// every device has, and that of its keyboard.
@@ -444,8 +447,19 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         add_hi_res,
         ..Core::default()
     };
+    // A change of the settings waits for its reload until this long after the last one.
+    let mut last_reload: Option<Instant> = None;
+    let mut reload_waits = false;
     loop {
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, -1) } < 0 {
+        let wait = |last: Option<Instant>| {
+            last.map_or(Duration::ZERO, |at| RELOAD_INTERVAL.saturating_sub(at.elapsed()))
+        };
+        // Rounded up, so that the wait is over when the poll returns for it.
+        let timeout = match reload_waits {
+            true => wait(last_reload).as_millis() as libc::c_int + 1,
+            false => -1,
+        };
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) } < 0 {
             let e = errno();
             if e.kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -455,6 +469,11 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
         if fds[devs.len()].revents != 0 {
             drain(&inotify);
             watch(&inotify);
+            reload_waits = true;
+        }
+        if reload_waits && wait(last_reload).is_zero() {
+            reload_waits = false;
+            last_reload = Some(Instant::now());
             match config::resolve(name) {
                 Ok(next) => {
                     if next.ignored != current.ignored
@@ -464,6 +483,10 @@ pub fn run(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), String>
                     }
                     if (&next.settings, next.state()) != (&current.settings, current.state()) {
                         log(format_args!("settings reloaded: {}", next.state()));
+                    }
+                    // What is left of the motion is in the units of the settings it came under.
+                    if next.settings.scroll != current.settings.scroll {
+                        core.scroll.reset();
                     }
                     live = Live::from(&next.settings);
                     current = next;
