@@ -201,7 +201,16 @@ impl Snap {
         });
         let travel = moved[0] + moved[1];
         let fade = (-travel / QUANTA_IN_WINDOW).exp();
-        self.sums = [0, 1].map(|i: usize| self.sums[i] * fade + moved[i]);
+        // The motion of the frame fades along its own length, as it would in frames of a
+        // quantum each, so that the sums do not depend on how a path is cut into frames.
+        // What lies s into the frame fades over the rest of it, and the mean of
+        // exp(-(travel - s) / window) for s from 0 to travel is this: 1 at no travel.
+        let kept = if travel > 0.0 {
+            QUANTA_IN_WINDOW * (1.0 - fade) / travel
+        } else {
+            1.0
+        };
+        self.sums = [0, 1].map(|i: usize| self.sums[i] * fade + moved[i] * kept);
         // A path that is longer than the count holds is as long as it holds.
         self.travel = self.travel.saturating_add(travel as u64);
         // Level sums tell no direction, as before the first quantum of either: then the
@@ -608,6 +617,26 @@ mod tests {
         let mut run = Run::new(Mode::ScrollSnapY);
         run.until(Sent::Free, (1.0, 0.0));
         assert_eq!(run.feed((1.0, 0.0)), [8, 0]);
+    }
+
+    #[test]
+    fn a_snapped_axis_holds_as_long_however_the_path_is_cut_into_frames() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        // 960 counts down in frames of `per_frame`, then a count sideways in each frame:
+        // how many of those it takes until one scrolls sideways.
+        let held = |per_frame: u32| {
+            let mut run = Run::new(Mode::ScrollSnapY);
+            run.c = ScrollConfig::DEFAULT;
+            run.repeat(960 / per_frame as usize, (0.0, f64::from(per_frame)));
+            (1..1000).find(|_| run.feed((1.0, 0.0))[0] != 0)
+        };
+        // At the default window a quantum is 1.875 counts. The axis is released once the
+        // sideways sum is more than tan 35 degrees of the other, after 16 * ln(1 + tan 35)
+        // = 8.49 quanta: with the ninth, which the 17th count makes. No cut needs a
+        // tolerance: a sum of a full window stays one along its axis.
+        for per_frame in [1, 8, 30, 120, 960] {
+            assert_eq!(held(per_frame), Some(17), "{per_frame}");
+        }
     }
 
     #[test]
