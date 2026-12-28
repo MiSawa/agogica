@@ -3,7 +3,7 @@
 
 use crate::scroll::Mode;
 use evdev::{AttributeSet, AttributeSetRef, EventType, InputEvent, KeyCode};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 /// What a key of `[keys]` is bound to. `config` reads and writes it as TOML.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -64,13 +64,10 @@ pub struct Keys {
     bindings: Bindings,
     /// The keys of the device that are down, as far as their events told.
     down: AttributeSet<KeyCode>,
-    /// How many keys that are down hold each key of the clone down: two may send the
-    /// same one, which is released with the last of them.
-    holders: HashMap<KeyCode, u32>,
     /// In the order they were pressed: the mode of the last is in force.
     holds: Vec<Hold>,
     toggled: Option<Mode>,
-    /// The taps that are pressed and wait for their release.
+    /// The taps that wait for their release.
     tapped: Vec<KeyCode>,
 }
 
@@ -99,6 +96,17 @@ impl Keys {
         }
     }
 
+    /// Whether the clone holds `key` down: a key that is down sends it, or a tap of it
+    /// waits for its release. Two may hold the same one, which is pressed with the first
+    /// of them and released with the last.
+    fn held(&self, key: KeyCode) -> bool {
+        let sends = |down: KeyCode| match self.bindings.get(&down) {
+            Some(bound) => *bound == Binding::Key(key),
+            None => down == key,
+        };
+        self.tapped.contains(&key) || self.down.iter().any(sends)
+    }
+
     /// Takes one key event of the device, at `t_us`, and adds what the clone gets for it.
     pub fn key(&mut self, key: KeyCode, value: i32, t_us: u64, out: &mut Vec<InputEvent>) {
         // A press of a key that is down changes nothing, and neither does a release or a
@@ -106,15 +114,16 @@ impl Keys {
         if self.down.contains(key) == (value == 1) {
             return;
         }
+        let bound = self.bindings.get(&key).copied();
+        let bound = bound.unwrap_or(Binding::Key(key));
+        let was_held = bound.output().is_some_and(|to| self.held(to));
         match value {
             0 => self.down.remove(key),
             1 => self.down.insert(key),
             _ => {}
         }
-        let bound = self.bindings.get(&key).copied();
-        match (bound.unwrap_or(Binding::Key(key)), value) {
-            (Binding::Key(to), 0) => self.release(to, out),
-            (Binding::Key(to), 1) => self.press(to, out),
+        match (bound, value) {
+            (Binding::Key(to), 0 | 1) if self.held(to) == was_held => {}
             (Binding::Key(to), _) => out.push(key_event(to, value)),
             (Binding::Hold { mode, .. }, 1) => self.holds.push(Hold {
                 key,
@@ -130,8 +139,10 @@ impl Keys {
                 let hold = self.holds.remove(i);
                 let quick = t_us.saturating_sub(hold.since_us) <= u64::from(tap_ms) * 1000;
                 if let Some(tap) = tap.filter(|_| quick && hold.whole && hold.travelled < 1.0) {
-                    self.press(tap, out);
                     self.tapped.push(tap);
+                    if !was_held {
+                        out.push(key_event(tap, 1));
+                    }
                 }
             }
             // Not on a repeat, which would leave the mode again.
@@ -160,27 +171,11 @@ impl Keys {
     /// Adds the releases of the taps. They go in a frame of their own, after the one with
     /// the presses: a press and a release in one frame may be read as no press.
     pub fn release_taps(&mut self, out: &mut Vec<InputEvent>) {
-        for tap in std::mem::take(&mut self.tapped) {
-            self.release(tap, out);
-        }
-    }
-
-    fn press(&mut self, key: KeyCode, out: &mut Vec<InputEvent>) {
-        let holders = self.holders.entry(key).or_insert(0);
-        *holders += 1;
-        if *holders == 1 {
-            out.push(key_event(key, 1));
-        }
-    }
-
-    fn release(&mut self, key: KeyCode, out: &mut Vec<InputEvent>) {
-        let Some(holders) = self.holders.get_mut(&key) else {
-            return;
-        };
-        *holders -= 1;
-        if *holders == 0 {
-            self.holders.remove(&key);
-            out.push(key_event(key, 0));
+        while !self.tapped.is_empty() {
+            let tap = self.tapped.remove(0);
+            if !self.held(tap) {
+                out.push(key_event(tap, 0));
+            }
         }
     }
 }
