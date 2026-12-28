@@ -676,8 +676,10 @@ pub fn assign(r: &Resolved, args: &[String]) -> Result<Resolved, String> {
     Resolved::new(r.base.clone(), changes)
 }
 
-/// `reset` with keys: those keys back to what is configured.
-pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
+/// `reset` with keys: those keys back to what is configured. When the mode in force goes
+/// with them, so do the changes to its curve, as when `try` names another mode: they are
+/// returned, as they were not named.
+pub fn unassign(r: &Resolved, keys: &[String]) -> Result<(Resolved, Vec<String>), String> {
     let mut changes = r.changes.clone();
     for k in keys {
         let key = tunable_key(k)?;
@@ -693,22 +695,16 @@ pub fn unassign(r: &Resolved, keys: &[String]) -> Result<Resolved, String> {
             format!("{key} has no temporary change")
         });
     }
-    Resolved::new(r.base.clone(), changes.clone()).map_err(|e| {
-        let curve: Vec<&str> = changes
-            .keys()
-            .map(String::as_str)
-            .filter(|key| of_curve(key))
-            .collect();
-        let mode = "pointer.mode";
-        if changes.contains_key(mode) || !r.changes.contains_key(mode) || curve.is_empty() {
-            format!("the changes that are left are not valid without those keys: {e}")
-        } else {
-            format!(
-                "pointer.mode cannot be reset alone: with it, reset the changed keys of its curve, {}",
-                curve.join(" ")
-            )
-        }
-    })
+    let mode = |c: &DeviceConfig| c.full().remove("pointer.mode");
+    let mut with_mode = Vec::new();
+    if !changes.contains_key("pointer.mode") && mode(&r.settings) != mode(&r.base) {
+        with_mode.extend(changes.keys().filter(|key| of_curve(key)).cloned());
+        changes.retain(|key, _| !of_curve(key));
+    }
+    let left = Resolved::new(r.base.clone(), changes).map_err(|e| {
+        format!("the changes that are left are not valid without those keys: {e}")
+    })?;
+    Ok((left, with_mode))
 }
 
 /// Writes the override with these changes, or removes it when no change is left.
@@ -1142,6 +1138,7 @@ mod tests {
         assert!(assign(&configured(), &args(&["pointer.mode=lut"])).is_err());
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn a_base_without_a_mode_takes_one_as_a_change_and_gives_it_back_on_reset() {
         let flat = || resolved(DeviceConfig::from_table(&Table::new()).unwrap(), Ok(None));
@@ -1164,11 +1161,11 @@ mod tests {
             ["pointer.mode", "pointer.points", "pointer.step"]
         );
         assert_eq!(
-            unassign(&r, &args(&["pointer.mode"])).unwrap_err(),
-            "pointer.mode cannot be reset alone: with it, reset the changed keys of its curve, pointer.accel pointer.offset"
+            unassign(&r, &args(&["pointer.mode"])).unwrap(),
+            (flat(), args(&["pointer.accel", "pointer.offset"]))
         );
         let keys = linear.map(|a| a.split_once('=').unwrap().0);
-        assert_eq!(unassign(&r, &args(&keys)).unwrap(), flat());
+        assert_eq!(unassign(&r, &args(&keys)).unwrap(), (flat(), vec![]));
         for bad in [&["pointer.accel=1"][..], &["pointer.mode=linear"]] {
             assert!(assign(&flat(), &args(bad)).is_err(), "{bad:?}");
         }
@@ -1183,10 +1180,11 @@ mod tests {
         assert_eq!(passed_over.settings, flat().base);
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
     fn reset_of_keys_puts_those_back_to_the_configured_values() {
         let r = assign(&configured(), &args(&["pointer.sens=0.5", "pointer.cap=5"])).unwrap();
-        let capped = unassign(&r, &args(&["pointer.cap", "pointer.cap"])).unwrap();
+        let (capped, _) = unassign(&r, &args(&["pointer.cap", "pointer.cap"])).unwrap();
         assert_eq!(keys(&capped), ["pointer.sens"]);
         assert_eq!(
             capped.settings.pointer,
@@ -1194,7 +1192,7 @@ mod tests {
         );
         assert_eq!(
             unassign(&r, &args(&["pointer.cap", "pointer.sens"])).unwrap(),
-            configured()
+            (configured(), vec![])
         );
         for (bad, message) in [
             ("pointer.accel", "pointer.accel has no temporary change"),
@@ -1204,20 +1202,24 @@ mod tests {
         }
     }
 
+    // written without being run, 2026-12-28; remove this line once it has passed
     #[test]
-    fn reset_says_which_keys_go_together_with_a_changed_mode() {
+    fn reset_of_a_changed_mode_takes_the_changes_to_its_curve_along() {
         let r = assign(&configured(), &args(&LUT)).unwrap();
+        for (keys, along) in [
+            (&["pointer.mode"][..], &["pointer.points", "pointer.step"][..]),
+            (&["pointer.mode", "pointer.step"], &["pointer.points"]),
+            (&["pointer.mode", "pointer.points", "pointer.step"], &[]),
+        ] {
+            assert_eq!(
+                unassign(&r, &args(keys)).unwrap(),
+                (configured(), args(along)),
+                "{keys:?}"
+            );
+        }
         for (keys, message) in [
             (
-                &["pointer.mode"][..],
-                "pointer.mode cannot be reset alone: with it, reset the changed keys of its curve, pointer.points pointer.step",
-            ),
-            (
-                &["pointer.mode", "pointer.step"],
-                "pointer.mode cannot be reset alone: with it, reset the changed keys of its curve, pointer.points",
-            ),
-            (
-                &["pointer.accel"],
+                &["pointer.accel"][..],
                 "pointer.accel has no value because pointer.mode is changed: reset pointer.mode",
             ),
             (
@@ -1227,10 +1229,11 @@ mod tests {
         ] {
             assert_eq!(unassign(&r, &args(keys)).unwrap_err(), message);
         }
-        assert_eq!(
-            unassign(&r, &args(&LUT.map(|a| a.split_once('=').unwrap().0))).unwrap(),
-            configured()
-        );
+        // A mode that is changed to the configured one takes nothing along when it goes.
+        let same = ["pointer.mode=linear", "pointer.accel=1"];
+        let r = assign(&configured(), &args(&same)).unwrap();
+        let (left, along) = unassign(&r, &args(&["pointer.mode"])).unwrap();
+        assert_eq!((keys(&left), along), (vec!["pointer.accel"], vec![]));
     }
 
     #[test]
@@ -1586,7 +1589,7 @@ BTN_TASK = { toggle = 'scroll_x' }
             (r.settings.scroll.step, r.settings.scroll.idle_ms),
             (30.0, 500)
         );
-        let r = unassign(&r, &args(&["scroll.step"])).unwrap();
+        let (r, _) = unassign(&r, &args(&["scroll.step"])).unwrap();
         assert_eq!(keys(&r), ["pointer.sens", "scroll.idle_ms"]);
         assert_eq!(
             (r.settings.scroll.step, r.settings.scroll.idle_ms),
@@ -1617,7 +1620,7 @@ BTN_TASK = { toggle = 'scroll_x' }
             unassign(&r, &args(&["scroll.release_angle"])).unwrap_err(),
             "the changes that are left are not valid without those keys: scroll.release_angle: must be more than snap_angle and less than 45 degrees"
         );
-        let r = unassign(&r, &args(&["scroll.snap_angle"])).unwrap();
+        let (r, _) = unassign(&r, &args(&["scroll.snap_angle"])).unwrap();
         let scroll = &r.settings.scroll;
         assert_eq!((scroll.snap_angle, scroll.release_angle), (15.0, 44.0));
         for bad in [

@@ -236,8 +236,10 @@ fn real_main(command: Command) -> Result<(), String> {
         }
         Command::Reset { name, keys } if keys.is_empty() => config::remove_override(&name),
         Command::Reset { name, keys } => {
-            let next = config::unassign(&resolve(&name)?, &keys)?;
-            config::write_override(&name, &next.changes)
+            let (next, with_mode) = config::unassign(&resolve(&name)?, &keys)?;
+            config::write_override(&name, &next.changes)?;
+            let line = |key: &String| format!("{key}: also reset, as pointer.mode is\n");
+            print(&with_mode.iter().map(line).collect::<String>())
         }
         Command::Check { file } => config::read_settings(&file).map(drop),
         Command::Completions => {
