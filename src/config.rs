@@ -134,10 +134,12 @@ impl PointerConfig {
             factor(t, "calib_y")?,
         );
         let (angle_x, angle_y) = (angle(t, "angle_x")?, angle(t, "angle_y")?);
-        // The determinant of the matrix is cos(angle_x - angle_y), which also covers
-        // pairs like 179 and -179 that are 2 degrees apart.
+        // The determinant of the matrix is cos(angle_x - angle_y). The angles are compared
+        // and not their cosines, whose rounding would refuse some pairs at the bound, and
+        // the shorter way round: 179 and -179 are 2 degrees apart.
+        let apart = (angle_x - angle_y).rem_euclid(360.0);
         ensure(
-            (angle_x - angle_y).to_radians().cos() >= MAX_ANGLE_DIFFERENCE.to_radians().cos(),
+            apart.min(360.0 - apart) <= MAX_ANGLE_DIFFERENCE,
             "angle_x, angle_y",
             &format!("must be within {MAX_ANGLE_DIFFERENCE} degrees of each other"),
         )?;
@@ -643,6 +645,21 @@ mod tests {
             assert!(parse(&format!("{flat}{bad}")).is_err(), "{bad}");
         }
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,1]\nangle_x=2").is_ok());
+    }
+
+    #[test]
+    fn whole_angles_45_degrees_apart_are_accepted_and_46_refused() {
+        // written without being run, 2026-12-28; remove this line once it has passed
+        for x in -180..=180 {
+            for (by, accepted) in [(45, true), (46, false)] {
+                // Past 180 the other angle is the same one counted the other way round.
+                let y = if x + by > 180 { x + by - 360 } else { x + by };
+                for (angle_x, angle_y) in [(x, y), (y, x)] {
+                    let parsed = parse(&format!("angle_x={angle_x}\nangle_y={angle_y}"));
+                    assert_eq!(parsed.is_ok(), accepted, "{angle_x} {angle_y}");
+                }
+            }
+        }
     }
 
     #[test]
