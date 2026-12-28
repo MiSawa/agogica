@@ -781,7 +781,6 @@ mod tests {
 
     #[test]
     fn extreme_windows_angles_and_motions_leave_numbers() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let huge = f64::from(i32::MAX) * 1e12;
         let motions = [(huge, -huge), (-huge, huge), (1.0, 1.0), (huge, huge)];
         let c = ScrollConfig {

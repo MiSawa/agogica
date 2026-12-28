@@ -131,7 +131,6 @@ assert refused "longer than 61" { devices.${lib.strings.replicate 62 "c"} = devi
 assert refused "may not start with -" { devices."-a" = device "0001" "0002"; };
 assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002");
   StopPropagatedFrom == [ ]
@@ -141,7 +140,6 @@ assert lib.assertMsg (
       "${pointerLink} r"
     ]
 ) "a device without grabKeyboard is not served by its node alone";
-# written without being run, 2026-12-28; remove this line once it has passed
 assert lib.assertMsg (
   with unit "x" (device "0001" "0002" // { grabKeyboard = true; });
   StopPropagatedFrom == [ keyboardUnit ]

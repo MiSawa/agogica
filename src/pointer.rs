@@ -310,7 +310,6 @@ mod tests {
 
     #[test]
     fn a_device_with_nothing_configured_passes_its_counts_through() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let nothing = DeviceConfig::from_table(&toml::Table::new()).unwrap();
         let t = transform(nothing.pointer);
         let frames = [
@@ -386,7 +385,6 @@ mod tests {
 
     #[test]
     fn the_largest_settings_and_motion_leave_the_carry_a_number() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let src = "[pointer]\nmode='linear'\nsens=1e6\naccel=1e6\noffset=0\nsens_x=1e6\nsens_y=1e6\ncalib=1e6\ncalib_x=1e6\ncalib_y=1e6";
         let parsed = DeviceConfig::from_table(&src.parse().unwrap()).unwrap();
         let s = transform(parsed.pointer);

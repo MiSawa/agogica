@@ -502,7 +502,6 @@ mod tests {
 
     #[test]
     fn try_rejects_bad_values() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         for bad in [
             &["pointer.sens=nan"][..],
             &["pointer.sens=-1"],

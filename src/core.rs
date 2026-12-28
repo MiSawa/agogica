@@ -779,7 +779,6 @@ mod tests {
 
     #[test]
     fn random_keys_are_never_pressed_or_released_twice_and_none_stays_down() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         for seed in 0..40 {
             random_keys(seed);
         }

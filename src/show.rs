@@ -445,7 +445,6 @@ BTN_TASK = { toggle = 'scroll' }
 
     #[test]
     fn nix_output_writes_numbers_that_nix_reads() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let base = settings(
             "mode='lut'\nsens=1e-300\nstep=1\npoints=[0, 1, 1e6]\nangle_x=-2.5e-7\nangle_y=-0.0",
         );

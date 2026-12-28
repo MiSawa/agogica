@@ -407,7 +407,6 @@ testers.runNixOSTest {
         test.reloaded("agogica reset test", BASE)
 
     with subtest("zsh completes subcommands, device names and settings keys, also inside a word"):
-        # written without being run, 2026-12-28; remove this line once it has passed
         # | is the cursor; the file named first on the line must not be run.
         machine.succeed("mkdir /tmp/other", "printf '#!/bin/sh\\ntouch /tmp/ran\\n' > /tmp/other/agogica", "chmod +x /tmp/other/agogica")
         for typed, line in [

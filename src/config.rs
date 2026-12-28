@@ -525,7 +525,6 @@ mod tests {
 
     #[test]
     fn rejects_bad_input() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let ok = "mode='linear'\nsens=1\naccel=0.1\noffset=1\n";
         assert!(parse(ok).is_ok());
         assert!(parse("mode='lut'\nsens=1\nstep=1\npoints=[0,2,2,3]").is_ok());
@@ -560,7 +559,6 @@ mod tests {
 
     #[test]
     fn axis_factors_default_to_one_and_round_trip() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let s = parse("mode='linear'\nsens=0.12\naccel=0.6\noffset=1.6\ncap=10.0").unwrap();
         assert_eq!(s, PointerConfig::example_trackball());
         assert!(written(&s).get("sens_x").is_none());
@@ -591,7 +589,6 @@ mod tests {
 
     #[test]
     fn angles_default_to_zero_and_round_trip() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         assert!(
             written(&PointerConfig::example_trackball())
                 .get("angle_x")
@@ -627,7 +624,6 @@ mod tests {
 
     #[test]
     fn a_curve_says_what_its_mode_lacks() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         for (lacking, message) in [
             (
                 "mode='linear'\naccel=1",
@@ -737,7 +733,6 @@ mod tests {
 
     #[test]
     fn scroll_has_defaults_and_ranges() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let default = ScrollConfig {
             step: 15.0,
             window: 30.0,
@@ -814,7 +809,6 @@ mod tests {
 
     #[test]
     fn a_binding_without_a_meaning_is_refused() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         let no_key = "is not the name of a key (such as BTN_SIDE or KEY_HOME)";
         let no_mode = "expected one of scroll, scroll_x, scroll_y, scroll_snap, scroll_snap_x, scroll_snap_y, got";
         let neither = "set exactly one of hold and toggle";
@@ -860,7 +854,6 @@ mod tests {
 
     #[test]
     fn the_key_that_is_bound_is_one_key_by_its_name() {
-        // written without being run, 2026-12-28; remove this line once it has passed
         for (bad, message) in [
             ("SIDE = 'KEY_HOME'", "\"SIDE\" is not the name of a key"),
             (
