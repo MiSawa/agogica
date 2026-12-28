@@ -1,3 +1,6 @@
+//! What becomes of the events of a device on their way to its clones, and what the clone
+//! of the pointer is made with: no file and no clock, so that all of it can be tested.
+
 use crate::config::DeviceConfig;
 use crate::keys::{Binding, Bindings, Keys};
 use crate::pointer::{Accelerator, PointerTransform};
@@ -64,9 +67,9 @@ struct Partial {
 }
 
 /// What becomes of one device's events on their way to the clones. It holds no file and
-/// reads no clock, so that it can be tested: `run` reads and writes for it, and the time
-/// is that of the events. The frames are put together by node, and the keys of both
-/// nodes go through the same bindings.
+/// reads no clock, so that it can be tested: `daemon::run` reads and writes for it, and
+/// the time is that of the events. The frames are put together by node, and the keys of
+/// both nodes go through the same bindings.
 #[derive(Default)]
 pub struct Core {
     acc: Accelerator,

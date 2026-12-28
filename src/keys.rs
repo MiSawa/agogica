@@ -1,3 +1,6 @@
+//! The bindings of the keys, and what a key that is pressed, held and let go sends and
+//! which mode it puts in force.
+
 use crate::scroll::Mode;
 use evdev::{AttributeSet, AttributeSetRef, EventType, InputEvent, KeyCode};
 use std::collections::{BTreeMap, HashMap};

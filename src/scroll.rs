@@ -1,3 +1,5 @@
+//! Scrolling: the modes, their settings, and the wheel events that the motion makes in one.
+
 use evdev::{EventType, InputEvent, RelativeAxisCode};
 
 /// What a key can put in force: while it is, the motion goes to it and not to the pointer.

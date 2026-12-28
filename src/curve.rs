@@ -1,3 +1,5 @@
+//! The curve of the pointer: the output speed for an input speed.
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Curve {
     /// No `mode`: the output speed is the input speed.

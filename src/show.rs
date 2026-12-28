@@ -1,3 +1,5 @@
+//! What the commands print of the settings: the table, a file, a NixOS option, the curve.
+
 use crate::config::{self, DeviceConfig};
 use crate::overrides::Resolved;
 use crate::pointer::PointerConfig;

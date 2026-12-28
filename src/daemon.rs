@@ -1,3 +1,6 @@
+//! The daemon of one device: it opens and grabs the nodes, makes the clones, reads the
+//! events and the settings as they change, and writes what `core` makes of them.
+
 use crate::core::{Caps, Core, KEYBOARD, Live, POINTER, pointer_clone, route};
 use crate::overrides;
 use evdev::raw_stream::RawDevice;

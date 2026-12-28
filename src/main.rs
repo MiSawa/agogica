@@ -1,3 +1,5 @@
+//! The command line: each subcommand, its arguments and their completion.
+
 mod config;
 mod core;
 mod curve;

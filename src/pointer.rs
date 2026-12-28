@@ -1,7 +1,9 @@
+//! The motion of the pointer: its settings, and what they make of each frame.
+
 use crate::curve::Curve;
 
-/// The settings as they are written. `PointerTransform` is what a frame uses, and
-/// `config` reads and writes them as TOML.
+/// `[pointer]` as it is written. `PointerTransform` is what a frame uses, and `config`
+/// reads and writes it as TOML.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PointerConfig {
     pub sens: f64,

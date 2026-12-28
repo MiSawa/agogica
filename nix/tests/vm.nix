@@ -241,7 +241,7 @@ testers.runNixOSTest {
 
     with subtest("libinput scrolls by the motion under a held button, and by the mouse's wheel"):
         # The fake mouse is a HID one, for whose wheel the kernel sends the high-resolution
-        # event itself. That agogica adds it for a wheel without one is tested in daemon.rs
+        # event itself. That agogica adds it for a wheel without one is tested in core.rs
         # (a_wheel_whose_high_resolution_only_the_clone_has_gets_it_added).
         clone = node("agogica test")
         machine.succeed(
