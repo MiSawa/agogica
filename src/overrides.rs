@@ -225,7 +225,6 @@ fn replace(path: &Path, text: &str) -> Result<(), String> {
             .open(&tmp)?;
         f.write_all(text.as_bytes())?;
         f.set_permissions(fs::Permissions::from_mode(0o644))?;
-        f.sync_all()?;
         fs::rename(&tmp, path)
     })();
     if result.is_err() {
