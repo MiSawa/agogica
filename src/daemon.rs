@@ -13,7 +13,7 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::UNIX_EPOCH;
 
-const EVIOCSCLOCKID: libc::c_ulong = 0x4004_45a0;
+const EVIOCSCLOCKID: libc::Ioctl = 0x4004_45a0;
 
 /// The nodes of a device, in the order they are held in: the one with the motion, which
 /// every device has, and that of its keyboard.
