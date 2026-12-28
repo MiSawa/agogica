@@ -86,24 +86,17 @@ impl<'a> Node<'a> {
         Ok(Node { path, dev, caps })
     }
 
-    /// EBUSY is another program's grab. The daemon fails on it, and its service starts
-    /// it again until the device is free.
-    fn grab(&mut self) -> Result<(), Stop> {
-        self.dev.grab().map_err(|e| match e.raw_os_error() {
-            Some(libc::EBUSY) => Stop::Failed(format!(
-                "{}: another program has grabbed the device; the service tries again until it is free",
-                self.path
-            )),
-            _ => self.stop("grab", e),
-        })
-    }
-
-    /// An error of the node, named with what failed on it: ENODEV is how the unplugging
-    /// of the device shows.
+    /// An error of the node, named with what was being done. ENODEV is how the unplugging
+    /// of the device shows, and EBUSY is another program's grab: the daemon fails on it,
+    /// and its service starts it again until the device is free.
     fn stop(&self, what: &str, e: io::Error) -> Stop {
+        let path = self.path;
         match e.raw_os_error() {
             Some(libc::ENODEV) => Stop::Gone,
-            _ => Stop::Failed(format!("{what} {}: {e}", self.path)),
+            Some(libc::EBUSY) => Stop::Failed(format!(
+                "{path}: another program has grabbed the device; the service tries again until it is free"
+            )),
+            _ => Stop::Failed(format!("{what} {path}: {e}")),
         }
     }
 
@@ -122,84 +115,48 @@ impl<'a> Node<'a> {
     }
 }
 
-/// The nodes of the device that are served: the one with the motion, which every device
-/// has, and that of its keyboard.
-struct Device<'a> {
-    pointer: Node<'a>,
-    keyboard: Option<Node<'a>>,
+fn key_state(nodes: &[Node<'_>]) -> Result<AttributeSet<KeyCode>, Stop> {
+    let mut held = AttributeSet::new();
+    for node in nodes {
+        let keys = node.dev.get_key_state();
+        for key in keys.map_err(|e| node.stop("key state of", e))?.iter() {
+            held.insert(key);
+        }
+    }
+    Ok(held)
 }
 
-impl<'a> Device<'a> {
-    fn nodes(&self) -> impl Iterator<Item = &Node<'a>> {
-        std::iter::once(&self.pointer).chain(&self.keyboard)
-    }
+fn idle(nodes: &[Node<'_>]) -> Result<bool, Stop> {
+    Ok(key_state(nodes)?.iter().next().is_none())
+}
 
-    fn nodes_mut(&mut self) -> impl Iterator<Item = &mut Node<'a>> {
-        std::iter::once(&mut self.pointer).chain(&mut self.keyboard)
-    }
-
-    fn key_state(&self) -> Result<AttributeSet<KeyCode>, Stop> {
-        let mut held = AttributeSet::new();
-        for node in self.nodes() {
-            let keys = node.dev.get_key_state();
-            for key in keys.map_err(|e| node.stop("key state of", e))?.iter() {
-                held.insert(key);
+/// Grabs the nodes once none of their keys is down: whoever read the press from the node
+/// would never read the release. The second look is for a press just before the grab; it
+/// also drops the key events queued until then, which the others have read. While a key
+/// is down, others read the events from the nodes themselves, and those read here are
+/// dropped.
+fn grab(nodes: &mut [Node<'_>]) -> Result<(), Stop> {
+    let mut waiting = false;
+    loop {
+        if idle(nodes)? {
+            for node in nodes.iter_mut() {
+                node.dev.grab().map_err(|e| node.stop("grab", e))?;
             }
-        }
-        Ok(held)
-    }
-
-    fn idle(&self) -> Result<bool, Stop> {
-        Ok(self.key_state()?.iter().next().is_none())
-    }
-
-    /// Grabs the nodes unless one of their keys is down: whoever read the press from the
-    /// node would never read the release. The second look is for a press just before the
-    /// grab; it also drops the key events queued until then, which the others have read.
-    fn grab_if_idle(&mut self) -> Result<bool, Stop> {
-        if !self.idle()? {
-            return Ok(false);
-        }
-        for node in self.nodes_mut() {
-            node.grab()?;
-        }
-        if !self.idle()? {
-            for node in self.nodes_mut() {
+            if idle(nodes)? {
+                return Ok(());
+            }
+            for node in nodes.iter_mut() {
                 node.dev.ungrab().map_err(|e| node.stop("ungrab", e))?;
             }
-            return Ok(false);
         }
-        Ok(true)
-    }
-
-    /// Grabs the nodes once none of their keys is down. Until then, others read the
-    /// events from the nodes themselves, and those read here are dropped.
-    fn grab(&mut self) -> Result<(), Stop> {
-        let mut waiting = false;
-        while !self.grab_if_idle()? {
-            if !waiting {
-                log!("a key is held down; waiting for its release before grabbing the device");
-            }
-            waiting = true;
-            let _ = wait(self.nodes().map(|node| node.dev.as_fd()), None);
-            for node in self.nodes_mut() {
-                node.read()?;
-            }
+        if !waiting {
+            log!("a key is held down; waiting for its release before grabbing the device");
         }
-        Ok(())
-    }
-
-    /// What one round reads of the nodes, as `Core::feed` takes it: of the pointer, then
-    /// of the keyboard. Both are read before an event of either counts, as the events
-    /// count in the order of their times, and what one read left behind may be older
-    /// than what the other node gave.
-    fn read(&mut self) -> Result<[Vec<InputEvent>; 2], Stop> {
-        let pointer = self.pointer.read()?;
-        let keyboard = match &mut self.keyboard {
-            Some(node) => node.read()?,
-            None => Vec::new(),
-        };
-        Ok([pointer, keyboard])
+        waiting = true;
+        let _ = wait(nodes.iter().map(|node| node.dev.as_fd()), None);
+        for node in nodes.iter_mut() {
+            node.read()?;
+        }
     }
 }
 
@@ -235,15 +192,6 @@ fn keyboard_clone_of(node: &Node<'_>, name: &str) -> io::Result<VirtualDevice> {
         .input_id(node.dev.input_id())
         .with_keys(&node.caps.keys)?
         .build()
-}
-
-/// Writes the events of a frame to a clone, which gets its SYN_REPORT only with something
-/// before it.
-fn emit(clone: &mut VirtualDevice, events: &[InputEvent]) -> Result<(), String> {
-    if events.is_empty() {
-        return Ok(());
-    }
-    clone.emit(events).map_err(|e| format!("uinput write: {e}"))
 }
 
 /// Waits until one of `fds` has something to read or has failed, or for `timeout_ms`.
@@ -303,19 +251,19 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
         log!("{warning}");
     }
 
-    let mut device = Device {
-        pointer: Node::open(path)?,
-        keyboard: keyboard.map(Node::open).transpose()?,
-    };
-    if !is_relative_pointer(&device.pointer.dev) {
+    // In the order that `Core::feed` and `route` have: the pointer's, then the keyboard's.
+    let mut nodes = vec![Node::open(path)?];
+    if let Some(path) = keyboard {
+        nodes.push(Node::open(path)?);
+    }
+    if !is_relative_pointer(&nodes[0].dev) {
         log!("{path} is not a relative pointer, leaving it alone");
         return Ok(());
     }
     // The clones come after the grab, so that a start that cannot grab shows no device.
-    device.grab()?;
-    // As they are at the start, also after a reload: the clone's keys are made for them.
+    grab(&mut nodes)?;
     let bindings = &current.settings.keys;
-    let grabbed = |key: KeyCode| device.nodes().any(|node| node.caps.keys.contains(key));
+    let grabbed = |key: KeyCode| nodes.iter().any(|node| node.caps.keys.contains(key));
     let dead = bindings.keys().filter(|key| !grabbed(**key));
     let dead: Vec<String> = dead.map(|key| format!("{key:?}")).collect();
     if !dead.is_empty() {
@@ -324,20 +272,17 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
             dead.join(", ")
         );
     }
-    let has = pointer_clone(bindings, &device.pointer.caps);
-    let mut core = Core::new(&current.settings, &device.pointer.caps, &has);
+    let pointer = &nodes[0];
+    let has = pointer_clone(bindings, &pointer.caps);
+    let mut core = Core::new(&current.settings, &pointer.caps, &has);
     let uinput = |e: io::Error| format!("uinput: {e}");
-    let clone = clone_of(&device.pointer.dev, &format!("agogica {name}"), &has);
-    let mut clone = clone.map_err(uinput)?;
-    let mut keyboard_clone = match &device.keyboard {
-        Some(node) => {
-            let name = format!("agogica {name} keyboard");
-            let clone = keyboard_clone_of(node, &name).map_err(uinput)?;
-            log!("grabbed {}, serving as \"{name}\"", node.path);
-            Some(clone)
-        }
-        None => None,
-    };
+    let clone = clone_of(&pointer.dev, &format!("agogica {name}"), &has);
+    let mut clones = vec![clone.map_err(uinput)?];
+    if let Some(node) = nodes.get(1) {
+        let name = format!("agogica {name} keyboard");
+        clones.push(keyboard_clone_of(node, &name).map_err(uinput)?);
+        log!("grabbed {}, serving as \"{name}\"", node.path);
+    }
     log!(
         "grabbed {path}, serving as \"agogica {name}\" with the {}",
         current.state()
@@ -351,8 +296,8 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
         // Rounded up, so that the time has come when the poll returns for it.
         let until = |at: Instant| at.saturating_duration_since(Instant::now());
         let timeout_ms = reload_at.map(|at| until(at).as_millis() as u16 + 1);
-        let nodes = device.nodes().map(|node| node.dev.as_fd());
-        if let Err(e) = wait(nodes.chain([inotify.as_fd()]), timeout_ms)
+        let fds = nodes.iter().map(|node| node.dev.as_fd());
+        if let Err(e) = wait(fds.chain([inotify.as_fd()]), timeout_ms)
             && e.kind() != io::ErrorKind::Interrupted
         {
             return Err(format!("poll: {e}").into());
@@ -365,8 +310,14 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
             reload_at = None;
             reload(name, &mut current, &mut core);
         }
-        let reads = device.read()?;
-        let frames = core.feed(reads, || device.key_state())?;
+        // Every node is read before an event of any counts, as the events count in the
+        // order of their times, and what one read left behind may be older than what the
+        // other node gave.
+        let mut reads: [Vec<InputEvent>; 2] = Default::default();
+        for (read, node) in reads.iter_mut().zip(&mut nodes) {
+            *read = node.read()?;
+        }
+        let frames = core.feed(reads, || key_state(&nodes))?;
         if let Some(what) = core.take_healed()
             && !healed
         {
@@ -376,10 +327,16 @@ fn serve(name: &str, path: &str, keyboard: Option<&str>) -> Result<(), Stop> {
             );
         }
         for frame in frames {
-            let [of_pointer, of_keyboard] = route(frame, &has.keys);
-            emit(&mut clone, &of_pointer)?;
-            if let Some(clone) = &mut keyboard_clone {
-                emit(clone, &of_keyboard)?;
+            // A clone for each node, in the order of `route`. Without the keyboard's, the
+            // zip ends before its part, which is then empty: every key that is read or
+            // sent is one of the pointer's clone.
+            for (clone, events) in clones.iter_mut().zip(route(frame, &has.keys)) {
+                // A clone gets its SYN_REPORT only with something before it.
+                if !events.is_empty() {
+                    clone
+                        .emit(&events)
+                        .map_err(|e| format!("uinput write: {e}"))?;
+                }
             }
         }
     }
