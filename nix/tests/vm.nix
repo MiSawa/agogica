@@ -37,7 +37,15 @@ testers.runNixOSTest {
               # `collect` sends a release 0.3 s after the press.
               tap_ms = 10000;
             };
+            # Of the fake keyboard, which the instance grabs with the mouse.
+            KEY_F1.hold = "scroll_y";
+            KEY_F2 = {
+              hold = "scroll_y";
+              tap = "KEY_X";
+              tap_ms = 10000;
+            };
           };
+          grabKeyboard = true;
         };
         default = {
           pointer.sens = 0.5;
@@ -73,6 +81,9 @@ testers.runNixOSTest {
     FIFO = "/tmp/fake.fifo"
     MOUSE = "test-mouse"
     OTHER = "other-mouse"
+    # The keyboard that is part of the mouse, and one of another mouse of the model.
+    KEYS = "test-keys"
+    STRAY = "stray-keys"
     SOON = timedelta(seconds=60)
     # Which settings the daemon says are in force.
     BASE = "configured settings"
@@ -80,6 +91,7 @@ testers.runNixOSTest {
     # Codes of linux/input-event-codes.h.
     REL_WHEEL, REL_WHEEL_HI_RES = 8, 11
     KEY_HOME, BTN_MIDDLE = 102, 274
+    KEY_A, KEY_X, KEY_F1 = 30, 45, 59
 
 
     def su(user, cmd):
@@ -108,8 +120,8 @@ testers.runNixOSTest {
         return unit
 
 
-    def fake(fifo, name, vendor, product):
-        machine.succeed(f"mkfifo {fifo}", f"systemd-run --unit=fake-{name} {TOOLS} fake {fifo} {name} {vendor} {product}")
+    def fake(fifo, name, vendor, product, phys="", kind="mouse"):
+        machine.succeed(f"mkfifo {fifo}", f"systemd-run --unit=fake-{name} {TOOLS} fake {fifo} {name} {vendor} {product} '{phys}' {kind}")
 
 
     def send(*cmds, fifo=FIFO):
@@ -133,10 +145,19 @@ testers.runNixOSTest {
         machine.wait_until_succeeds(f'test "$({TOOLS} keys {name})" = "{json.dumps(down)}"', timeout=SOON)
 
 
+    def watching(name, out):
+        """Starts a reader that writes the key events of the device to the file `out`, and names its unit."""
+        reader = "watch-" + out.rsplit("/", 1)[1]
+        machine.succeed(f"systemd-run --unit={reader} {TOOLS} watch '{name}' {out}")
+        machine.wait_until_succeeds(f"grep -x ready {out}", timeout=SOON)
+        return reader
+
+
     machine.wait_for_unit("multi-user.target")
     base = machine.succeed("readlink -f /run/current-system").strip()
     since = cursor()
-    fake(FIFO, MOUSE, "12ab", "5678")
+    # Interface 0 of a device at the port fake-1, as a USB mouse names itself.
+    fake(FIFO, MOUSE, "12ab", "5678", phys="fake-1/input0")
     unit = served(since, "test", MOUSE)
     mouse = node(MOUSE)
 
@@ -425,6 +446,55 @@ testers.runNixOSTest {
         machine.succeed(f"{base}/bin/switch-to-configuration test")
         served(since, "test", MOUSE)
         assert moved("move 100 0") == [[12, 0]]
+
+    with subtest("a keyboard of the same model at another port is left alone, and the mouse is served"):
+        # written without being run, 2026-12-28; remove this line once it has passed
+        since = cursor()
+        fake(f"{FIFO}.3", STRAY, "12ab", "5678", phys="fake-2/input1", kind="keyboard")
+        # Its node starts the instance again, which finds that the keyboard is not its own.
+        logged(since, unit, "is not the keyboard side of this device, serving the pointer alone")
+        served(since, "test", MOUSE)
+        machine.succeed(f"test /dev/agogica/test/keys -ef /dev/input/{node(STRAY)}")
+        machine.fail("grep -x 'agogica test keyboard' /sys/class/input/*/name")
+        reader = watching(STRAY, "/tmp/stray")
+        send("key 4", "key", fifo=f"{FIFO}.3")
+        machine.wait_until_succeeds(f"grep -x '{KEY_A} 0' /tmp/stray", timeout=SOON)
+        assert machine.succeed("cat /tmp/stray") == f"ready\n{KEY_A} 1\n{KEY_A} 0\n"
+        assert moved("move 100 0") == [[12, 0]]
+        machine.succeed(f"systemctl stop {reader}")
+        send("destroy", fifo=f"{FIFO}.3")
+        machine.wait_until_fails("test -e /dev/agogica/test/keys", timeout=SOON)
+
+    with subtest("the keyboard of the mouse is grabbed when it is plugged after the mouse, and its keys go through the bindings"):
+        # written without being run, 2026-12-28; remove this line once it has passed
+        since = cursor()
+        fake(f"{FIFO}.4", KEYS, "12ab", "5678", phys="fake-1/input1", kind="keyboard")
+        logged(since, unit, 'serving as "agogica test keyboard"')
+        served(since, "test", MOUSE)
+        files = {KEYS: "/tmp/keys-node", "agogica test keyboard": "/tmp/keys-clone", "agogica test": "/tmp/mouse-clone"}
+        readers = [watching(name, out) for name, out in files.items()]
+        # The keys are named by their usages: 58 is KEY_F1, 59 KEY_F2 and 4 KEY_A.
+        # KEY_F1 holds scroll_y, in which the motion of the mouse scrolls. The keyboard
+        # repeats the key while it is held, and the daemon reads it before the motion.
+        send("key 58", fifo=f"{FIFO}.4")
+        wait_keys(KEYS, [KEY_F1])
+        r = collect("move 0 30")
+        assert r["out"] == {"frames": [], "keys": [], "wheel": [[REL_WHEEL_HI_RES, -240], [REL_WHEEL, -2]]}, r
+        send("key", fifo=f"{FIFO}.4")
+        wait_keys(KEYS, [])
+        assert moved("move 100 0") == [[12, 0]]
+        # KEY_F2 taps KEY_X, which the clone of the mouse has, as it is sent by a binding.
+        send("key 59", "key", fifo=f"{FIFO}.4")
+        machine.wait_until_succeeds(f"grep -x '{KEY_X} 0' /tmp/mouse-clone", timeout=SOON)
+        # KEY_A is not bound, and comes out of the clone of the keyboard. It is the last
+        # that the daemon sends, so the readers have all there is once it is there.
+        send("key 4", "key", fifo=f"{FIFO}.4")
+        machine.wait_until_succeeds(f"grep -x '{KEY_A} 0' /tmp/keys-clone", timeout=SOON)
+        machine.succeed(*(f"systemctl stop {reader}" for reader in readers))
+        assert machine.succeed("cat /tmp/mouse-clone") == f"ready\n{KEY_X} 1\n{KEY_X} 0\n"
+        assert machine.succeed("cat /tmp/keys-clone") == f"ready\n{KEY_A} 1\n{KEY_A} 0\n"
+        # A second reader of the grabbed keyboard sees nothing.
+        assert machine.succeed("cat /tmp/keys-node") == "ready\n"
 
     with subtest("destroying the mouse stops the instance and removes the clone"):
         send("destroy")

@@ -52,6 +52,17 @@ let
     BTN_TASK.toggle = "scroll";
   };
   device = vendor: product: { inherit vendor product pointer; };
+  # What the keyboard of a device adds to what its instance may open.
+  keyboard =
+    dev:
+    let
+      c = system { devices.x = dev; };
+    in
+    {
+      inherit (c.systemd.services."agogica-x@".serviceConfig) ExecStart DeviceAllow;
+      rule = lib.hasInfix "agogica/x/keys" c.services.udev.extraRules;
+      unit = c.systemd.services ? "agogica-keys-x";
+    };
   docs = nixosOptionsDoc {
     options = { inherit ((nixos ../nixos/module.nix).options.services) agogica; };
   };
@@ -94,4 +105,22 @@ assert refused "longer than 64" { devices.${lib.strings.replicate 65 "c"} = devi
 assert refused "may not start with -" { devices."-a" = device "0001" "0002"; };
 assert refused "reserved" { devices.default = device "0001" "0002"; };
 assert refused "nosuch is not a group" { overrideGroup = "nosuch"; };
+# written without being run, 2026-12-28; remove this line once it has passed
+assert lib.assertMsg (
+  with keyboard (device "0001" "0002");
+  !rule
+  && !unit
+  && !lib.hasInfix "--keyboard" ExecStart
+  && DeviceAllow == [
+    "/dev/input/%i rw"
+    "/dev/uinput rw"
+  ]
+) "a device without grabKeyboard has something of a keyboard";
+assert lib.assertMsg (
+  with keyboard (device "0001" "0002" // { grabKeyboard = true; });
+  rule
+  && unit
+  && lib.hasSuffix " /dev/input/%i --keyboard /dev/agogica/x/keys" ExecStart
+  && lib.elem "/dev/agogica/x/keys rw" DeviceAllow
+) "a device with grabKeyboard lacks something of its keyboard";
 runCommand "agogica-eval" { } "ln -s ${docs.optionsJSON} $out"

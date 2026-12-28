@@ -8,37 +8,51 @@ import time
 UHID_DESTROY, UHID_CREATE2, UHID_INPUT2 = 1, 11, 12
 BUS_USB = 0x03
 
-# 3 buttons, relative X/Y/wheel as signed bytes; reports are <buttons, x, y, wheel>.
-DESCRIPTOR = bytes.fromhex(
-    "05010902a1010901a100"  # usage page generic desktop, mouse, collection
-    "05091901290315002501950375018102"  # 3 button bits
-    "950175058103"  # 5 bits of padding
-    "05010930093109381581257f750895038106"  # X Y wheel
-    "c0c0"
-)
+# By the kind of device. A mouse: 3 buttons, relative X/Y/wheel as signed bytes; reports
+# are <buttons, x, y, wheel>. A boot keyboard without LEDs: reports are <modifiers, 0,
+# six usages of keys that are down>, and its keys make udev set ID_INPUT_KEYBOARD.
+DESCRIPTORS = {
+    "mouse": bytes.fromhex(
+        "05010902a1010901a100"  # usage page generic desktop, mouse, collection
+        "05091901290315002501950375018102"  # 3 button bits
+        "950175058103"  # 5 bits of padding
+        "05010930093109381581257f750895038106"  # X Y wheel
+        "c0c0"
+    ),
+    "keyboard": bytes.fromhex(
+        "05010906a101"  # usage page generic desktop, keyboard, collection
+        "050719e029e715002501750195088102"  # 8 modifier bits
+        "950175088101"  # a byte of padding
+        "95067508150025650507190029658100"  # 6 keys, of the usages 0 to 0x65
+        "c0"
+    ),
+}
 
 
-def fake(fifo, name, vendor, product):
+def fake(fifo, name, vendor, product, phys="", kind="mouse"):
+    descriptor = DESCRIPTORS[kind]
     uhid = os.open("/dev/uhid", os.O_RDWR)
     create = struct.pack(
         "<I128s64s64sHHIIII",
         UHID_CREATE2,
         name.encode(),
+        phys.encode(),
         b"",
-        b"",
-        len(DESCRIPTOR),
+        len(descriptor),
         BUS_USB,
         int(vendor, 16),
         int(product, 16),
         0,
         0,
-    ) + DESCRIPTOR
+    ) + descriptor
     os.write(uhid, create)
     buttons = 0
 
-    def report(dx=0, dy=0, wheel=0):
-        data = struct.pack("<Bbbb", buttons, dx, dy, wheel)
+    def write(data):
         os.write(uhid, struct.pack("<IH", UHID_INPUT2, len(data)) + data)
+
+    def report(dx=0, dy=0, wheel=0):
+        write(struct.pack("<Bbbb", buttons, dx, dy, wheel))
 
     with open(os.open(fifo, os.O_RDWR)) as cmds:
         for line in cmds:
@@ -55,6 +69,9 @@ def fake(fifo, name, vendor, product):
                 report()
             elif w[0] == "wheel":
                 report(wheel=int(w[1]))
+            elif w[0] == "key":
+                # The usages of the keys that are down, none for none.
+                write(bytes([0, 0] + [int(u) for u in w[1:]]).ljust(8, b"\0"))
             elif w[0] == "destroy":
                 os.write(uhid, struct.pack("<I", UHID_DESTROY))
                 return

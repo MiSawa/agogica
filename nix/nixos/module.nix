@@ -212,21 +212,34 @@ let
       cp ${generated} $out
     '';
 
-  rule = name: dev: ''
-    ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*", ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", SUBSYSTEMS=="input", ATTRS{id/vendor}=="${lib.toLower dev.vendor}", ATTRS{id/product}=="${lib.toLower dev.product}", ENV{AGOGICA_NAME}="${name}"
-  '';
-  pointer = ''ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*"'';
+  # A node of a plugged device of that vendor and product. Its clones have the same ids.
+  ofDevice =
+    dev:
+    ''DEVPATH!="/devices/virtual/input/*", SUBSYSTEMS=="input", ATTRS{id/vendor}=="${lib.toLower dev.vendor}", ATTRS{id/product}=="${lib.toLower dev.product}"'';
+  # `default` has no keyboard: it could only be found by a vendor and a product.
+  keyboardOf = name: dev: lib.optional (dev.grabKeyboard or false) "/dev/agogica/${name}/keys";
+  rule =
+    name: dev:
+    ''
+      ${node}, ENV{ID_INPUT_MOUSE}=="1", ${ofDevice dev}, ENV{AGOGICA_NAME}="${name}"
+    ''
+    # The keyboard gets no AGOGICA_NAME, which would start an instance for it as for a
+    # pointer: the instance of the pointer opens it by the link.
+    + lib.optionalString dev.grabKeyboard ''
+      ${node}, ENV{ID_INPUT_KEYBOARD}=="1", ENV{ID_INPUT_MOUSE}!="1", ${ofDevice dev}, SYMLINK+="agogica/${name}/keys", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-keys-${name}.service"
+    '';
+  node = ''ACTION=="add|change", SUBSYSTEM=="input", KERNEL=="event*"'';
   rules =
     # change events keep the properties of the earlier event, so clear the name first.
     ''
-      ${pointer}, ENV{AGOGICA_NAME}=""
+      ${node}, ENV{AGOGICA_NAME}=""
     ''
     + lib.concatStrings (lib.mapAttrsToList rule cfg.devices)
     + lib.optionalString (cfg.default != null) ''
-      ${pointer}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default"
+      ${node}, ENV{ID_INPUT_MOUSE}=="1", DEVPATH!="/devices/virtual/input/*", ENV{ID_INPUT_POINTINGSTICK}!="1", ENV{ID_INPUT_KEY}!="1", ENV{ID_INPUT_KEYBOARD}!="1", ENV{AGOGICA_NAME}=="", ENV{AGOGICA_NAME}="default"
     ''
     + ''
-      ${pointer}, ENV{AGOGICA_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-$env{AGOGICA_NAME}@%k.service"
+      ${node}, ENV{AGOGICA_NAME}!="", TAG+="systemd", ENV{SYSTEMD_WANTS}+="agogica-$env{AGOGICA_NAME}@%k.service"
     '';
   instances = cfg.devices // lib.optionalAttrs (cfg.default != null) { inherit (cfg) default; };
 
@@ -242,7 +255,9 @@ let
     # do not count them, or the instance would stay failed after five.
     startLimitIntervalSec = 0;
     serviceConfig = {
-      ExecStart = "${lib.getExe cfg.package} daemon ${name} /dev/input/%i";
+      ExecStart =
+        "${lib.getExe cfg.package} daemon ${name} /dev/input/%i"
+        + lib.concatMapStrings (path: " --keyboard ${path}") (keyboardOf name dev);
       Restart = "on-failure";
       # From a second up to ten, so that a start that keeps failing is not tried every second.
       RestartSec = 1;
@@ -260,7 +275,10 @@ let
       DeviceAllow = [
         "/dev/input/%i rw"
         "/dev/uinput rw"
-      ];
+      ]
+      # systemd looks the path up when the instance starts, and passes over one that is
+      # not there: see keysService.
+      ++ map (path: "${path} rw") (keyboardOf name dev);
       CapabilityBoundingSet = "";
       NoNewPrivileges = true;
       ProtectSystem = "strict";
@@ -290,6 +308,17 @@ let
       UMask = "0077";
       # It uses about 3M. A member of overrideGroup chooses what it reads.
       MemoryMax = "64M";
+    };
+  };
+  # An instance that started before its keyboard was plugged, as when the pointer's node
+  # comes first, cannot open it: it is not in the DeviceAllow that was made at the start.
+  # So the keyboard's node wants this, which starts such an instance again. It does not
+  # stay active, and so runs again at the next plug.
+  keysService = name: {
+    description = "Restart agogica for ${name}, whose keyboard appeared";
+    serviceConfig = {
+      Type = "oneshot";
+      ExecStart = "${config.systemd.package}/bin/systemctl try-restart --no-block agogica-${name}@*.service";
     };
   };
 in
@@ -336,6 +365,20 @@ in
               type = hex4;
               example = "001b";
               description = "Product id, 4 hex digits (ATTRS{id/product}).";
+            };
+            grabKeyboard = lib.mkOption {
+              type = lib.types.bool;
+              default = false;
+              description = ''
+                Also grab the keyboard that is part of the device, so that `keys` may name
+                its keys. This is for a mouse whose extra buttons send keys from a second
+                input device, a keyboard. The keys that are not bound come out of a second
+                virtual device, "agogica <name> keyboard". The service may then open the
+                keyboard of any plugged device with this vendor and product. Of two such
+                devices plugged at once, only one gets its keyboard grabbed, and the other
+                is served as without this option. A button for which the device sends the
+                press and the release together cannot be held.
+              '';
             };
           }
           // settingsOptions;
@@ -389,6 +432,9 @@ in
 
     systemd.services =
       lib.mapAttrs' (name: dev: lib.nameValuePair "agogica-${name}@" (service name dev)) instances
+      // lib.mapAttrs' (name: _: lib.nameValuePair "agogica-keys-${name}" (keysService name)) (
+        lib.filterAttrs (_: dev: dev.grabKeyboard) cfg.devices
+      )
       // {
         # udev acts on SYSTEMD_WANTS when a device appears, so a device that is already
         # plugged in when a device entry is added would not get an instance. Replay the
