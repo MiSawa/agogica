@@ -181,6 +181,7 @@ fn options(dir: &'static Path) -> OptionParser<Command> {
     construct!([list, show, curve, try_, reset, check, completions, daemon])
         .to_options()
         .descr(env!("CARGO_PKG_DESCRIPTION"))
+        .version(env!("CARGO_PKG_VERSION"))
 }
 
 fn fail(msg: impl std::fmt::Display) -> ExitCode {
