@@ -13,6 +13,7 @@
           pkgs.rust-analyzer
           # rustc links with cc, and devshell has no stdenv to bring one.
           pkgs.gcc
+          pkgs.cargo-release
         ];
       };
     };
