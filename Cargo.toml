@@ -6,7 +6,6 @@ rust-version = "1.91"
 description = "Per-device acceleration curve, key bindings and scroll modes for Linux mice and trackballs"
 repository = "https://github.com/MiSawa/agogica"
 license = "MIT OR Apache-2.0"
-publish = false
 
 [dependencies]
 bpaf = { version = "0.9.29", features = ["autocomplete"] }
