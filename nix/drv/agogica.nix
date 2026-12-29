@@ -23,6 +23,10 @@ rustPlatform.buildRustPackage {
   '';
   meta = {
     description = "Per-device acceleration curve, key bindings and scroll modes for Linux mice and trackballs";
+    license = with lib.licenses; [
+      mit
+      asl20
+    ];
     mainProgram = "agogica";
     platforms = lib.platforms.linux;
   };
